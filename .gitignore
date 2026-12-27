@@ -1,0 +1,11 @@
+# bought sheet music, for personal use only: never publish
+my-songs.js
+*.mid
+*.midi
+*.pdf
+
+# built from sound.swift by "Start Key Rain.command"
+Key Rain Sound
+
+.DS_Store
+.claude/

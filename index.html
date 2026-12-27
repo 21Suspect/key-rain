@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Key Rain</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Key Rain</h1>
+  <span id="midiStatus" class="status">Looking for the piano…</span>
+  <span id="liveText" class="muted"></span>
+  <span class="gap"></span>
+  <button id="openBeamer"></button>
+  <button id="settingsBtn" aria-expanded="false" aria-controls="settings">Settings</button>
+</header>
+
+<div id="layout">
+  <main>
+    <div id="stage"><canvas id="preview"></canvas></div>
+    <canvas id="live" aria-hidden="true"></canvas>
+
+    <section id="transport" aria-label="Playback">
+      <button id="restart" class="round" aria-label="Back to the start" title="Back to the start (R)">
+        <svg viewBox="0 0 24 24"><path d="M6 5h2.5v14H6zM19 5v14L9.5 12z"/></svg></button>
+      <button id="play" class="round primary" aria-label="Play" title="Play or pause (space)">
+        <svg class="i-play" viewBox="0 0 24 24"><path d="M8 4.5v15L20 12z"/></svg>
+        <svg class="i-pause" viewBox="0 0 24 24"><path d="M6.5 5H10v14H6.5zM14 5h3.5v14H14z"/></svg></button>
+      <div id="track">
+        <div id="trackTop"><b id="title"></b><span id="now" aria-live="polite"></span><span id="score"></span></div>
+        <div id="bar"><i id="loopMark" hidden></i><input id="seek" type="range" min="0" max="1000" value="0" aria-label="Position in the song"></div>
+      </div>
+      <span id="time">0:00</span>
+      <button id="loop" title="Practise one part over and over: click where it starts, then where it ends">Repeat a part</button>
+    </section>
+  </main>
+
+  <aside id="panel" aria-label="Practice">
+    <section>
+      <h2><label for="song">Song</label></h2>
+      <select id="song"></select>
+      <label class="link" tabindex="0" role="button" id="fileBtn">Open a MIDI file…<input id="file" type="file" accept=".mid,.midi" hidden></label>
+    </section>
+
+    <section>
+      <h2>I practise</h2>
+      <select id="hands" data-segments>
+        <option value="L" data-hint="The right hand plays itself.">Left</option>
+        <option value="both" selected data-hint="You play everything.">Both hands</option>
+        <option value="R" data-hint="The left hand plays itself.">Right</option>
+        <option value="none" data-hint="Sit back, the song plays itself.">Listen</option>
+      </select>
+      <label class="switch" id="waitRow">Wait for the right keys<input id="wait" type="checkbox" checked></label>
+      <label class="slider">Speed <output id="speedOut"></output>
+        <input id="speed" type="range" min="25" max="150" step="5" value="100"></label>
+    </section>
+
+    <section>
+      <h2>Sound</h2>
+      <select id="out" data-segments>
+        <option value="off" data-hint="You hear only the piano itself or its headphones.">Piano only</option>
+        <option value="mac">Mac</option>
+        <option value="beamer" data-hint="Wireless, so it lags a little behind your fingers.">Beamer</option>
+      </select>
+      <small id="outNote"></small>
+      <label class="slider" id="volumeRow">Volume <output id="volumeOut"></output>
+        <input id="volume" type="range" min="5" max="100" step="5" value="70"></label>
+    </section>
+
+    <section>
+      <h2>Look</h2>
+      <div id="styles" role="group" aria-label="Animation style"></div>
+    </section>
+  </aside>
+
+  <aside id="settings" aria-label="Settings" hidden>
+    <div class="head"><h2>Settings</h2><button id="settingsClose">Done</button></div>
+    <section>
+      <h3>Beamer</h3>
+      <button id="calibrate" class="wide">Line up with the keys…</button>
+      <label class="switch">Turn picture upside down<input id="flip" type="checkbox" checked></label>
+      <label class="switch">White test screen<input id="white" type="checkbox"></label>
+      <label class="slider">Delay correction <output id="lagOut"></output>
+        <input id="lag" type="range" min="0" max="1500" step="25" value="150">
+        <small>Raise this if the picture runs behind the sound.</small></label>
+    </section>
+    <section>
+      <h3>Falling notes</h3>
+      <label class="slider">Time to fall <output id="fallOut"></output>
+        <input id="fall" type="range" min="1.5" max="7" step="0.5" value="3.5"></label>
+      <label class="field">Names on the notes
+        <select id="names">
+          <option value="off">Off</option>
+          <option value="en">C D E … B</option>
+          <option value="de">C D E … H</option>
+        </select></label>
+    </section>
+    <section>
+      <h3>Effects</h3>
+      <label class="slider">Strength <output id="powerOut"></output>
+        <input id="power" type="range" min="20" max="150" step="5" value="100"></label>
+      <label class="switch">New look every 20 seconds<input id="shuffle" type="checkbox"></label>
+    </section>
+    <section>
+      <h3>Keyboard shortcuts</h3>
+      <dl>
+        <dt>Space</dt><dd>Play or pause</dd><dt>R</dt><dd>Back to the start</dd><dt>S</dt><dd>Next look</dd>
+        <dt>C</dt><dd>Line up with the keys</dd><dt>W</dt><dd>White test screen</dd>
+      </dl>
+    </section>
+    <section>
+      <h3>Scores</h3>
+      <small>The complete classical pieces come from the Mutopia Project, typeset by volunteers. Rest the mouse on a song's title to see who, and its licence.</small>
+    </section>
+  </aside>
+
+  <aside id="help" aria-label="Line up with the keys" hidden>
+    <div class="head"><h2>Line up with the keys</h2><button id="calDone" class="primary">Done</button></div>
+    <ol>
+      <li><b>Which keys are in the light?</b>
+        <div class="range"><select id="lo" aria-label="Lowest key"></select> to <select id="hi" aria-label="Highest key"></select></div>
+        <button id="pickRange" class="wide">Pick them on the piano</button>
+        <small id="pickHint"></small></li>
+      <li><b>Drag corners 1–4</b> onto the outer corners of those two keys. Drag inside the keyboard to move everything.</li>
+      <li><b>Drag 5 and 6</b> to set how high up the notes start.</li>
+      <li><b>Fine-tune</b> with the arrow keys, Shift for bigger steps. If one area is still off, press that piano key, then ← or →.</li>
+    </ol>
+    <button id="resetCal" class="wide">Back to saved setup</button>
+  </aside>
+</div>
+
+<script src="songs.js"></script>
+<script src="classical.js"></script>
+<script src="my-songs.js"></script> <!-- optional private songs, not in the repository -->
+<script src="styles.js"></script>
+<script src="looks.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
