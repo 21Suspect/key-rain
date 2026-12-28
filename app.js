@@ -30,8 +30,12 @@ function defaultCal() {
 let cal = defaultCal();
 try { cal = Object.assign(cal, JSON.parse(localStorage.getItem('keyrain.cal') || '{}')); } catch { /* keep defaults */ }
 const saveCal = () => localStorage.setItem('keyrain.cal', JSON.stringify(cal));
-const inPicture = v => Math.min(0.99, Math.max(0.01, v)); // a handle outside the picture could not be seen or grabbed
-for (const p of [...cal.c, ...cal.top]) { p[0] = inPicture(p[0]); p[1] = inPicture(p[1]); }
+// Handles may lie outside the picture, for keys the light only just reaches. While lining up, the Mac shows this much
+// around the picture (as a share of its size), which is also how far they can be dragged; arrow keys go further.
+const MARGIN = 0.15;
+const reach = v => Math.min(3, Math.max(-2, v)); // only against losing a handle altogether
+for (const p of [...cal.c, ...cal.top]) { p[0] = reach(p[0]); p[1] = reach(p[1]); }
+const seen = (p, room) => p.map(v => Math.min(0.99 + room, Math.max(0.01 - room, v))); // where a far-away handle is drawn and grabbed
 
 // Projective map from the unit square onto a quad (p0=(0,0), p1=(1,0), p2=(1,1), p3=(0,1)).
 function homography([p0, p1, p2, p3]) {
@@ -94,8 +98,8 @@ const state = {
   hits: 0, wrong: 0,
   white: false,         // plain white picture, to see how far the beamer's light reaches
   received: 0, last: null,  // every key press that arrives, for the live display
-  particles: [],
   handle: null, key: null, // calibration selection
+  free: false,            // free play: no song, the light follows the player
   picking: null,          // 'lo' | 'hi' while the lit keys are being pressed on the piano
 };
 
@@ -116,6 +120,8 @@ const shown = note => opt.auto === 'all' || practised(note);
 const autoPlayed = note => !practised(note);
 
 function buildGroups() {
+  learn.stop();
+  learn.fresh();
   state.groups = [];
   for (const note of state.notes) {
     if (!practised(note)) continue;
@@ -129,9 +135,13 @@ function buildGroups() {
 }
 
 function load(notes, title) {
+  learn.stop();
+  state.pedal = notes.pedal ?? [];
   state.notes = notes.slice().sort((a, b) => a.t - b.t);
   state.end = Math.max(...state.notes.map(n => n.t + n.d));
   state.title = title;
+  takes.ui();
+  random.song(state.notes, state.end);
   state.loopA = state.loopB = null;
   updateLoopUi();
   buildGroups();
@@ -144,10 +154,13 @@ function seek(t) {
   state.waiting = false;
   state.gi = state.groups.findIndex(g => g.t >= t - 1e-6);
   if (state.gi < 0) state.gi = state.groups.length;
-  state.groups.forEach(g => { g.hit.clear(); g.done = false; });
+  state.groups.forEach(g => { g.hit.clear(); g.done = false; g.wrong = g.late = 0; });
+  learn.first = state.gi;
+  state.pedalIdx = state.pedal.findIndex(p => p[0] >= t);
+  if (state.pedalIdx < 0) state.pedalIdx = state.pedal.length;
   state.autoIdx = state.notes.findIndex(n => n.t >= t);
   if (state.autoIdx < 0) state.autoIdx = state.notes.length;
-  if (t <= 0) state.hits = state.wrong = 0;
+  if (t <= 0 && !learn.drill) { state.hits = state.wrong = 0; learn.fresh(); }
 }
 
 function setPlaying(on) {
@@ -167,11 +180,11 @@ function step(dt) {
       const g = state.groups[state.gi];
       // a chord counts only when all its keys are down together: forget keys let go before that
       if (!g.done && !g.rolled) for (const n of g.hit) if (!state.held.has(n)) g.hit.delete(n);
-      if (g.hit.size < g.pitches.size) { t = g.t; state.waiting = true; break; }
-      state.gi++;
+      if (g.hit.size < g.pitches.size) { t = g.t; state.waiting = true; learn.waited(g, dt, state.gi); break; }
+      learn.passed(state.gi++, true);
     }
   } else {
-    while (state.gi < state.groups.length && state.groups[state.gi].t < t - 0.25) state.gi++;
+    while (state.gi < state.groups.length && state.groups[state.gi].t < t - 0.3) { const g = state.groups[state.gi]; learn.passed(state.gi++, g.hit.size >= g.pitches.size); }
   }
   state.t = t;
 
@@ -181,47 +194,96 @@ function step(dt) {
     const note = state.notes[state.autoIdx];
     if (autoPlayed(note)) sound(note);
   }
+  if (opt.auto === 'all') for (; state.pedalIdx < state.pedal.length && state.pedal[state.pedalIdx][0] <= t; state.pedalIdx++) { const v = state.pedal[state.pedalIdx][1]; state.pedalOn = v > 0; send([0xb0, 64, v]); }
   for (const on of state.autoOn) {
     if (t >= on.off) { send([0x80, on.n, 0]); state.autoOn.delete(on); }
   }
 
-  if (state.loopB !== null && t >= state.loopB) seek((state.loopA ?? 0) - 1);
-  else if (t > state.end + 1) { setPlaying(false); fx.finale(); }
+  if (state.loopB !== null && t >= state.loopB) { if (!learn.looped()) seek((state.loopA ?? 0) - 1); }
+  else if (t > state.end + 1) { setPlaying(false); learn.finished(); takes.restore(); fx.finale(); }
 }
 
 // ---------- MIDI ----------
 let midiOut = null;
 // Sound: "off" = the piano itself plays the song (headphones); otherwise the little program "Key Rain Sound" plays
-// a Steinway on the Mac's or the projector's speaker. It hears the piano's keys directly, so there is no detour.
-const OUTPUTS = { off: 0, mac: 1, beamer: 2 };
-let speaker = null, speakerState = null;
+// a piano on the chosen speaker. It hears the piano's keys directly, so there is no detour.
+// "system" follows the Mac's own sound menu; "dev:<name>" is one device from the list the program sends.
+const OUTPUTS = { off: 0, mac: 1, beamer: 2, system: 3 };
+const PIANOS = { // name, and how it is tuned as standard
+  'Steinway grand': {}, 'Soft Steinway': { room: 14 }, 'Bright Steinway': {}, 'Steinway in a concert hall': { room: 34 },
+  'Honky-tonk': { room: 6 }, 'Electric piano': { room: 12 },
+};
+const TUNE = { pitch: 440, bright: 0, room: 10, touch: 0 };
+let tunings = {};
+try { tunings = JSON.parse(localStorage.getItem('keyrain.tunings')) || {}; } catch { /* standard */ }
+const tuningOf = p => ({ ...TUNE, ...PIANOS[p], ...tunings[p] });
+let speaker = null, speakerState = null, devices = [];
 const send = bytes => ($('out').value !== 'off' && speaker ? speaker : midiOut)?.send(bytes);
+const outputNumber = out => OUTPUTS[out] ?? devices.find(d => 'dev:' + d.name === out)?.slot;
+function setPiano() {
+  if (!speaker) return;
+  const p = $('piano').value, t = tuningOf(p);
+  for (const [k, v] of [[21, Object.keys(PIANOS).indexOf(p)], [23, 64 + t.bright * 6], [24, t.room], [25, 64 + t.touch * 9], [26, (t.pitch - 430) * 2]]) speaker.send([0xb0, k, Math.round(v)]);
+}
 function setSpeaker() {
-  if (speaker) { speaker.send([0xb0, 7, Math.round($('volume').value * 1.27)]); speaker.send([0xb0, 20, OUTPUTS[$('out').value]]); }
+  if (speaker) {
+    setPiano();
+    speaker.send([0xb0, 7, Math.round($('volume').value * 1.27)]);
+    speaker.send([0xb0, 20, outputNumber($('out').value) ?? 0]); // a device that is not there: silent until it comes back
+  }
   speakerNote();
 }
 function speakerNote() {
-  const el = $('outNote'), out = $('out').value;
-  el.textContent = out === 'off' ? '' : !speaker ? 'The sound program is not running. Open Key Rain with its “Start Key Rain” file.'
+  const out = $('out').value, number = outputNumber(out), late = (speakerState?.delay ?? 0) * 20;
+  $('outNote').textContent = out === 'off' ? '' : !speaker ? 'The sound program is not running. Open Key Rain with its “Start Key Rain” file.'
+    : number === undefined ? 'Not connected. It plays as soon as it is back.'
     : speakerState?.missing ? (out === 'beamer' ? 'Beamer speaker not found. Is the beamer connected?' : 'Speaker not found.')
-    : speakerState?.on === OUTPUTS[out] ? '' : 'Starting…';
+    : speakerState?.on !== number ? 'Starting…'
+    : speakerState.noSteinway ? 'The Steinway recordings are missing on this Mac. Install GarageBand from the App Store and open it once.'
+    : late >= 60 ? `Wireless: you hear the piano about ${(late / 1000).toFixed(1)} s late.` : '';
 }
-function fromSpeaker({ data }) {
-  const now = speakerState ?? {};
-  if ((data[0] & 0xf0) !== 0xb0) return;
-  if (data[1] === 21) now.missing = data[2] === 1;
-  if (data[1] === 20) now.on = data[2];
-  speakerState = now;
+function outputMenu() {
+  const el = $('out'), want = el.value || localStorage.getItem('keyrain.out') || 'off';
+  const own = kind => devices.find(d => d.kind === kind)?.name;
+  const beamerName = devices.find(d => d.kind === 2 && !/apple tv|wimius/i.test(d.name))?.name; // by cable it has its own name
+  const list = [['off', 'Piano only (its own sound)'], ['system', 'Same as the Mac’s sound menu'], ['mac', own(1) ?? 'Mac speaker'],
+    ...devices.filter(d => d.kind > 2).map(d => ['dev:' + d.name, d.name]), ['beamer', beamerName ? `Beamer (${beamerName})` : 'Beamer']];
+  if (!list.some(([v]) => v === want)) list.push([want, want.replace(/^dev:/, '') + ' (not connected)']);
+  el.replaceChildren(...list.map(([v, text]) => new Option(text, v)));
+  el.value = want;
+}
+let incoming = null;
+function fromSpeaker({ data: [s, n, v] }) {
+  if ((s & 0xf0) !== 0xb0) return;
+  const now = speakerState ??= {}, d = incoming?.at(-1);
+  if (n === 21) now.missing = v === 1;
+  else if (n === 22) now.delay = v;
+  else if (n === 28) now.noSteinway = v === 1;
+  else if (n === 20) now.on = v;
+  else if (n === 110) { incoming = []; return; }
+  else if (n === 111) { incoming?.push({ slot: v, bytes: [] }); return; }
+  else if (n === 112) { if (d) d.kind = v; return; }
+  else if (n === 113) { d?.bytes.push(v << 4); return; }
+  else if (n === 114) { if (d) d.bytes[d.bytes.length - 1] |= v; return; }
+  else if (n === 116 && incoming) {
+    const before = outputNumber($('out').value);
+    devices = incoming.map(x => ({ slot: x.slot, kind: x.kind, name: new TextDecoder().decode(new Uint8Array(x.bytes)) }));
+    incoming = null;
+    outputMenu();
+    if (outputNumber($('out').value) !== before) setSpeaker();
+  } else return;
   speakerNote();
 }
 function sound(note) {
-  fx.hit(note.n, note.h, 80, null);
-  send([0x90, note.n, 80]);
+  const v = note.v ?? 80;
+  fx.hit(note.n, note.h, v, null);
+  send([0x90, note.n, v]);
   state.autoOn.add({ n: note.n, off: note.t + note.d * 0.95 });
 }
 function silence() {
   for (const on of state.autoOn) send([0x80, on.n, 0]);
   state.autoOn.clear();
+  if (state.pedalOn) { state.pedalOn = false; send([0xb0, 64, 0]); }
 }
 
 function noteOn(n, vel = 90) {
@@ -229,7 +291,10 @@ function noteOn(n, vel = 90) {
   state.received++;
   state.last = n;
   if (state.picking) return pickKey(n);
+  if (phone.step === 'press') return phonePressed(n);
   if (state.calibrating) { state.key = n; state.handle = null; state.held.set(n, { ok: true }); return; }
+  takes.on(n, vel);
+  if (state.free) { state.held.set(n, { ok: null, v: vel }); free.on(n, vel); fx.hit(n, fx.hand(n), vel, null); return; }
   let ok = null;
   if (state.playing && opt.wait) {
     const g = state.groups[state.gi];
@@ -248,12 +313,13 @@ function noteOn(n, vel = 90) {
   // pressing along with a note that plays itself is not a mistake
   if (ok === false && (!lit(n) || state.notes.some(x => x.n === n && !practised(x) && Math.abs(x.t - state.t) < 0.4))) ok = null;
   state.held.set(n, { ok });
-  if (ok === true) { state.hits++; if (fx.id === 'original') burst(n); }
+  if (ok === true) { state.hits++; }
   const written = ok && state.notes.find(x => x.n === n && Math.abs(x.t - state.t) < 0.4);
   fx.hit(n, written ? written.h : fx.hand(n), vel, ok);
-  if (ok === false) state.wrong++;
+  if (ok === false) { state.wrong++; const g = state.groups[state.gi]; if (g) g.wrong = (g.wrong || 0) + 1; }
 }
-const noteOff = n => state.held.delete(n);
+const noteOff = n => { state.held.delete(n); takes.off(n); if (state.free) free.off(n); };
+const pedal = v => { free.pedal = v >= 32; takes.pedal(v); };
 
 async function initMidi() {
   const el = $('midiStatus');
@@ -265,12 +331,15 @@ async function initMidi() {
       const inputs = [...access.inputs.values()].filter(i => i.state === 'connected' && !ours(i));
       for (const i of access.inputs.values()) if (ours(i) && i.state === 'connected') i.onmidimessage = fromSpeaker;
       const found = [...access.outputs.values()].find(o => o.state === 'connected' && ours(o)) ?? null;
-      if (found?.id !== speaker?.id) { speaker = found; speakerState = null; setSpeaker(); }
+      if (found?.id !== speaker?.id) { speaker = found; speakerState = null; speaker?.send([0xb0, 19, 0]); setSpeaker(); }
       for (const input of inputs) {
         input.onmidimessage = ({ data: [s, n, v] }) => {
           const kind = s & 0xf0;
           if (kind === 0x90 && v > 0) noteOn(n, v);
           else if (kind === 0x80 || kind === 0x90) noteOff(n);
+          else if (kind === 0xb0 && n === 64) return pedal(v);
+          else return;
+          showNow();
         };
       }
       const outs = [...access.outputs.values()].filter(o => o.state === 'connected' && !ours(o));
@@ -310,39 +379,32 @@ function fillKey(ctx, map, n, color, alpha) {
   ctx.fill();
 }
 
-function burst(n) {
-  if (!lit(n)) return;
-  const k = KEYS[n];
-  for (let i = 0; i < 26; i++) {
-    state.particles.push({
-      u: (k.x0 + k.x1) / 2, v: 0, du: (Math.random() - 0.5) * 3, dv: -Math.random() * 1.6,
-      life: 1, color: i % 3 ? [255, 255, 255] : [120, 255, 160],
-    });
-  }
-}
 
 const NAMES = { en: ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'], de: ['C', 'Cis', 'D', 'Dis', 'E', 'F', 'Fis', 'G', 'Gis', 'A', 'B', 'H'] };
 
+const SOFT = Array.from({ length: 12 }, (_, i) => [0.028 * (1 - i / 12), 0.018 + 0.006 * i]); // widths and strengths of the glow in Original
 function draw(ctx, W, H, now) {
   const white = state.white || state.picking; // picking keys needs the light on, to see what it reaches
   ctx.fillStyle = white ? '#fff' : '#000'; // black = the beamer adds no light
   ctx.fillRect(0, 0, W, H);
   if (white) return;
+  if (phone.step === 'look') return drawDotPicture(ctx, W, H);
   const map = makeMapper(W, H);
   if (state.calibrating) return drawCalibration(ctx, map, W, H, now);
 
   // the picture reaches the wall late, so draw slightly ahead, but never past a note we still wait for
-  let T = state.t + (state.playing ? opt.lag * opt.speed : 0);
+  const isFree = state.free;
+  let T = isFree ? 0 : state.t + (state.playing ? opt.lag * opt.speed : 0);
   const due = state.groups[state.gi];
-  if (opt.wait && due && due.hit.size < due.pitches.size) T = Math.min(T, due.t);
-  const speed = RUN / (opt.fall * opt.speed); // key lengths per song second
-  const visible = state.notes.filter(n => shown(n) && n.t + n.d > T - 0.05 && (n.t - T) * speed < RUN);
+  if (!isFree && opt.wait && due && due.hit.size < due.pitches.size) T = Math.min(T, due.t);
+  const speed = RUN / (isFree ? opt.fall : opt.fall * opt.speed); // key lengths per song second
+  const visible = isFree ? free.bars(now).map(b => ({ n: b.n, h: b.h, t: b.lo, d: b.hi - b.lo, seed: b.from | 0, c: b.c, up: true })) : state.notes.filter(n => shown(n) && n.t + n.d > T - 0.05 && (n.t - T) * speed < RUN);
   visible.sort((a, b) => KEYS[a.n].black - KEYS[b.n].black);
-  const original = fx.id === 'original';
-  if (!original) fx.paint(ctx, W, H, map, visible.filter(n => lit(n.n)), T, speed, now);
+  const original = fx.id === 'original'; edges.read();
+  if (original) { if (fx.from) fx.backdrop(ctx, W, H, map); } else fx.paint(ctx, W, H, map, visible.filter(n => lit(n.n)), T, speed, now);
 
   ctx.lineWidth = Math.max(1, W / 1400);
-  ctx.strokeStyle = original ? 'rgba(255,255,255,0.14)' : 'rgba(255,255,255,0.08)';
+  ctx.strokeStyle = 'rgba(255,255,255,0.08)';
   for (let n = 24; n <= 108; n += 12) { // faint guide at every C
     path(ctx, [map(KEYS[n].x0, -RUN), map(KEYS[n].x0, 0)]);
     ctx.stroke();
@@ -353,35 +415,29 @@ function draw(ctx, W, H, now) {
 
   for (const note of visible) {
     if (!lit(note.n)) continue;
-    const k = KEYS[note.n], color = fx.color(note.n, note.h);
+    const k = KEYS[note.n], color = note.c ?? fx.color(note.n, note.h);
     const gap = Math.min(0.07, note.d * 0.2);
     const bottom = Math.min(0, -(note.t - T) * speed);
     const top = Math.max(-RUN, -(note.t + note.d - gap - T) * speed);
     if (original && top < bottom) {
       const inset = k.black ? 0.02 : 0.09;
-      const quad = [map(k.x0 + inset, top), map(k.x1 - inset, top), map(k.x1 - inset, bottom), map(k.x0 + inset, bottom)];
-      const from = map((k.x0 + k.x1) / 2, top), to = map((k.x0 + k.x1) / 2, bottom);
-      const grad = ctx.createLinearGradient(from[0], from[1], to[0], to[1]);
-      const shade = k.black ? color.map(c => Math.round(c * 0.6)) : color;
-      grad.addColorStop(0, rgba(shade, 0.45));
-      grad.addColorStop(1, rgba(shade, 1));
-      ctx.save();
-      ctx.shadowColor = rgba(color, 0.9);
-      ctx.shadowBlur = W / 90;
+      const end = Math.min(top, bottom - 0.13), quad = [map(k.x0 + inset, end), map(k.x1 - inset, end), map(k.x1 - inset, bottom), map(k.x0 + inset, bottom)];
+      path(ctx, quad); // one flat colour and nothing else: the calm look for learning
       ctx.lineJoin = 'round';
-      path(ctx, quad);
-      ctx.fillStyle = grad;
+      if (EDGE_KINDS[edges.kind]) { // only if an edge was chosen in the settings
+        const form = edges.of('original'), edge = edges.color(form, { c: color });
+        for (const [w, a] of SOFT) if (form.glow * edges.glow) { ctx.strokeStyle = rgba(edge, Math.min(1, a * form.glow * edges.glow)); ctx.lineWidth = W * w; ctx.stroke(); }
+        ctx.strokeStyle = rgba(edge, 1); ctx.lineWidth = W / 1000 * form.w * edges.w; if (form.w * edges.w) ctx.stroke();
+      } else if (k.black) { ctx.strokeStyle = rgba(color, 1); ctx.lineWidth = Math.max(2, W / 480); ctx.stroke(); }
+      ctx.fillStyle = rgba(k.black ? color.map(c => Math.round(c * 0.5)) : color, 1);
       ctx.fill();
-      ctx.strokeStyle = k.black ? '#fff' : rgba(color, 1);
-      ctx.lineWidth = Math.max(1.5, W / 700);
-      ctx.stroke();
-      ctx.restore();
-      path(ctx, [quad[3], quad[2]]); // bright leading edge
+      path(ctx, [quad[3], quad[2]]); // white edge: this end reaches the key first
       ctx.strokeStyle = '#fff';
-      ctx.lineWidth = Math.max(2, W / 450);
+      ctx.lineWidth = Math.max(2, W / 600);
       ctx.stroke();
     }
 
+    if (isFree) continue;
     const wait = note.t - T;
     if (wait > 0.045 && wait < 0.7 * opt.speed) { // key warms up just before it is due
       const a = 1 - wait / (0.7 * opt.speed);
@@ -391,7 +447,7 @@ function draw(ctx, W, H, now) {
       ctx.stroke();
       fillKey(ctx, map, note.n, color, a * 0.25);
     } else if (wait <= 0.045 && T < note.t + note.d - gap) { // press it: solid colour
-      const pulse = state.waiting && practised(note) ? 0.93 + 0.07 * Math.sin(now / 130) : 1;
+      const pulse = !original && state.waiting && practised(note) ? 0.93 + 0.07 * Math.sin(now / 130) : 1;
       fillKey(ctx, map, note.n, color, pulse);
     }
   }
@@ -415,20 +471,12 @@ function draw(ctx, W, H, now) {
 
   for (const [n, h] of state.held) {
     if (!lit(n)) continue;
-    const color = h.ok === false ? [255, 40, 60] : h.ok ? [90, 255, 140] : [255, 255, 255];
-    fillKey(ctx, map, n, color, 0.9);
-  }
-
-  for (const p of state.particles) {
-    const [x, y] = map(p.u, p.v);
-    ctx.fillStyle = rgba(p.color, p.life);
-    ctx.beginPath();
-    ctx.arc(x, y, Math.max(1, W / 420) * (0.5 + p.life), 0, Math.PI * 2);
-    ctx.fill();
+    const color = h.ok === false ? [255, 40, 60] : h.ok ? [90, 255, 140] : isFree ? mixc(fx.color(n, fx.hand(n)), WHITE, 0.25) : [255, 255, 255];
+    fillKey(ctx, map, n, color, isFree ? 0.35 + 0.6 * h.v / 127 : 0.9);
   }
 
   const names = NAMES[$('names').value];
-  if (names) {
+  if (names && !isFree) {
     ctx.fillStyle = '#fff';
     ctx.textAlign = 'center';
     ctx.font = `600 ${Math.max(8, W / 110)}px system-ui`;
@@ -439,9 +487,12 @@ function draw(ctx, W, H, now) {
       ctx.fillText(names[note.n % 12], x, y);
     }
   }
+  fx.drawBanner(ctx, map, W);
+  if (isFree) free.drawChord(ctx, map, W, now);
 }
 
 function drawCalibration(ctx, map, W, H, now) {
+  const room = ctx.canvas === preview ? MARGIN : 0;
   ctx.lineWidth = Math.max(1, W / 900);
   for (let n = cal.lo; n <= cal.hi; n++) {
     path(ctx, keyShape(map, n));
@@ -459,14 +510,18 @@ function drawCalibration(ctx, map, W, H, now) {
     ctx.strokeStyle = 'rgba(255,210,63,0.5)';
     ctx.stroke();
   }
+  if (phone.step === 'press') return fillKey(ctx, map, phone.key, [80, 255, 140], 0.75 + 0.25 * Math.sin(now / 200));
   if (state.key) fillKey(ctx, map, state.key, [255, 210, 63], 0.6 + 0.3 * Math.sin(now / 150));
   [...cal.c, ...cal.top].forEach((p, i) => {
     ctx.beginPath();
-    ctx.arc(p[0] * W, p[1] * H, W / 75, 0, Math.PI * 2);
-    ctx.fillStyle = state.handle === i ? '#ffd23f' : '#ff3d7f';
+    const [x, y] = seen(p, room), color = state.handle === i ? '#ffd23f' : '#ff3d7f', away = x !== p[0] || y !== p[1];
+    ctx.arc(x * W, y * H, W / 75, 0, Math.PI * 2);
+    ctx.fillStyle = away ? '#000' : color; // a ring: the real point is further out
     ctx.fill();
-    ctx.fillStyle = '#000';
-    ctx.fillText(String(i + 1), p[0] * W, p[1] * H + W / 260);
+    ctx.strokeStyle = color;
+    ctx.stroke();
+    ctx.fillStyle = away ? color : '#000';
+    ctx.fillText(String(i + 1), x * W, y * H + W / 260);
   });
 }
 
@@ -477,7 +532,8 @@ function bindPointer(canvas) {
   let drag = null;
   const at = e => {
     const r = canvas.getBoundingClientRect();
-    const x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
+    let x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
+    if (canvas === preview && state.calibrating) [x, y] = [x, y].map(v => v * (1 + 2 * MARGIN) - MARGIN);
     return canvas !== preview && $('flip').checked ? [1 - x, 1 - y] : [x, y]; // the beamer picture is turned
   };
   canvas.addEventListener('pointerdown', e => {
@@ -485,7 +541,7 @@ function bindPointer(canvas) {
     if (!state.calibrating) return;
     let best = -1, dist = 0.025;
     for (let i = 0; i < 6; i++) {
-      const q = handlePoint(i), d = Math.hypot(p[0] - q[0], (p[1] - q[1]) * aspect);
+      const q = seen(handlePoint(i), canvas === preview ? MARGIN : 0), d = Math.hypot(p[0] - q[0], (p[1] - q[1]) * aspect);
       if (d < dist) { best = i; dist = d; }
     }
     state.handle = best >= 0 ? best : null;
@@ -497,7 +553,11 @@ function bindPointer(canvas) {
     if (!drag) return;
     const p = at(e), dx = p[0] - drag.last[0], dy = p[1] - drag.last[1];
     const moving = drag.i >= 0 ? [handlePoint(drag.i)] : [...cal.c, ...cal.top];
-    const limit = (d, i) => Math.max(0.01 - Math.min(...moving.map(q => q[i])), Math.min(d, 0.99 - Math.max(...moving.map(q => q[i]))));
+    if (drag.i >= 0) moving[0].splice(0, 2, ...seen(moving[0], canvas === preview ? MARGIN : 0)); // a far-away point comes to the ring you grab
+    const limit = (d, i) => { // up to the margin; whatever is already further out can still come back
+      const v = moving.map(q => q[i]), low = Math.min(0, -MARGIN - Math.min(...v)), high = Math.max(0, 1 + MARGIN - Math.max(...v));
+      return Math.max(low, Math.min(d, high));
+    };
     const mx = limit(dx, 0), my = limit(dy, 1);
     for (const q of moving) { q[0] += mx; q[1] += my; }
     cal.moved = true;
@@ -515,18 +575,19 @@ function onKey(e) {
   const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
   if (e.key === 'c' || e.key === 'C') toggleCalibration();
   else if (e.key === 'w' || e.key === 'W') toggleWhite();
+  else if (e.key === 'f' || e.key === 'F') { if (!e.repeat) toggleFull(e.view); }
   else if (e.key === 's' || e.key === 'S') fx.next(e.shiftKey ? -1 : 1);
   else if (e.key === 'Escape') { if (state.calibrating) toggleCalibration(); else showSettings(false); }
-  else if (e.key === ' ') setPlaying(!state.playing);
-  else if (e.key === 'r' || e.key === 'R') seek(-opt.fall * opt.speed);
+  else if (e.key === ' ') { if (!state.free) setPlaying(!state.playing); }
+  else if (e.key === 'r' || e.key === 'R') $('restart').click();
   else if (arrows && state.calibrating) {
     const k = e.shiftKey ? 8 : 1;
     if (state.key) {
       cal.nudge[state.key] = (cal.nudge[state.key] || 0) + arrows[0] * 0.03 * k;
     } else if (state.handle !== null) {
       const q = handlePoint(state.handle);
-      q[0] = inPicture(q[0] + arrows[0] * k / 1152);
-      q[1] = inPicture(q[1] + arrows[1] * k / 810);
+      q[0] = reach(q[0] + arrows[0] * k / 1152);
+      q[1] = reach(q[1] + arrows[1] * k / 810);
       cal.moved = true;
     }
     saveCal();
@@ -540,6 +601,7 @@ function toggleWhite() {
 }
 
 function toggleCalibration() {
+  if (state.calibrating) phoneStop();
   state.calibrating = !state.calibrating;
   if (state.calibrating) setPlaying(false);
   state.handle = state.key = state.picking = null;
@@ -557,6 +619,112 @@ function showSettings(on) {
   $('settingsBtn').setAttribute('aria-expanded', on);
   $('settingsBtn').classList.toggle('on', on);
 }
+
+// ---------- lining up with the phone's camera ----------
+// The beamer shows dots, the phone (the same address, opened on a phone) finds them and the keys, and sends where the keys are.
+const SITE = 'https://fabianvinke.com/piano/';
+const ONLINE = location.href.startsWith(SITE) ? new URL('.', location.href).href : SITE; // the copy on this computer uses the same go-between
+const ROOM = typeof LINK_KEY === 'string' ? LINK_KEY : [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
+const phone = { step: null, turn: 0, session: 0, level: 1, seen: 0, found: null, key: 0, octave: 0, before: null };
+let dotPicture = null;
+function drawDotPicture(ctx, W, H) {
+  if (!dotPicture || dotPicture.width !== W || dotPicture.height !== H || dotPicture.level !== phone.level) { dotPicture = document.createElement('canvas'); dotPicture.width = W; dotPicture.height = H; dotPicture.level = phone.level; Detect.drawDots(dotPicture.getContext('2d'), W, H, phone.level); }
+  ctx.drawImage(dotPicture, 0, 0);
+}
+const beamerAspect = () => (beamer && !beamer.closed && beamerCanvas ? beamerCanvas.height / beamerCanvas.width : 0);
+const phoneSay = note => fetch(`${ONLINE}link.php?room=${ROOM}&who=mac`, { method: 'POST', body: JSON.stringify({ aspect: beamerAspect(), session: phone.session, level: phone.level, for: phone.seen, ...note }) }).then(r => { if (!r.ok) throw new Error('link'); });
+function phoneUi(text, warn = false) {
+  const on = !!phone.step;
+  $('phoneStart').hidden = on; $('phoneBox').hidden = !on; $('byHand').hidden = on;
+  $('phoneQr').hidden = phone.step !== 'look' || phone.seen > 0; // once the phone is there, its code is done
+  $('phoneText').textContent = text ?? ''; $('phoneText').classList.toggle('warn', warn);
+  $('phoneOctaves').hidden = !phone.found || phone.step === 'look'; $('phoneRight').hidden = phone.step !== 'press';
+  $('phoneUndo').hidden = !phone.before || on;
+}
+async function phoneStart() {
+  if (!beamerAspect()) { $('phoneHint').textContent = 'First click “Open on beamer” at the top.'; return; }
+  $('phoneHint').textContent = '';
+  if (state.white) toggleWhite();
+  state.picking = null; rangeUi();
+  Object.assign(phone, { step: 'look', session: Date.now(), level: 1, seen: 0, found: null, before: null });
+  const mine = ++phone.turn, url = ONLINE + (typeof LINK_KEY === 'string' ? '' : `?r=${ROOM}`), code = qrCode(url), n = code.length + 8, c = $('phoneQr'), g = c.getContext('2d');
+  c.width = c.height = n * 8; g.fillStyle = '#fff'; g.fillRect(0, 0, n * 8, n * 8); g.fillStyle = '#000';
+  code.forEach((row, y) => row.forEach((v, x) => { if (v) g.fillRect((x + 4) * 8, (y + 4) * 8, 8, 8); }));
+  phoneUi(phone.remote ? 'Point your phone at the keys.' : 'Open fabianvinke.com/piano on your phone, or scan this, and point the phone at the keys.');
+  let told = 0;
+  while (mine === phone.turn && phone.step) {
+    const start = Date.now();
+    try {
+      if (!beamerAspect()) { phoneStop('The beamer picture was closed.'); return; }
+      if (Date.now() - told > 8000) { told = Date.now(); await phoneSay({ step: phone.step }); } // still here
+      const note = await (await fetch(`${ONLINE}link.php?room=${ROOM}&who=phone`, { cache: 'no-store' })).json();
+      if (mine !== phone.turn) return;
+      if (note && note.session === phone.session && number(note.at, phone.seen + 1, 1e15)) {
+        phone.seen = note.at;
+        if (note.quad) phoneFound(note);
+        else if (phone.step === 'look') { if (number(note.level, 0.2, 1)) phone.level = note.level; phoneUi(note.level < 1 ? 'Your phone is looking. The beamer light is turned down, because the camera saw too much glare.' : 'Your phone is looking at the keys…'); await phoneSay({ step: 'look' }); told = Date.now(); }
+      }
+    } catch { if (mine === phone.turn && phone.step === 'look') $('phoneText').textContent = 'No connection to fabianvinke.com. Trying again…'; told = 0; }
+    await new Promise(r => setTimeout(r, Math.max(60, (phone.seen ? 220 : 600) - (Date.now() - start))));
+  }
+}
+function phoneStop(text) {
+  if (phone.step && phone.step !== 'done') phoneSay({ step: 'off' }).catch(() => {});
+  phone.turn++; phone.step = null; phoneUi(); $('phoneHint').textContent = text ?? '';
+}
+const number = (v, a, b) => typeof v === 'number' && v >= a && v <= b;
+// note: four corners of two octaves from some C (shares of the picture), and small sideways corrections
+function calFromPhone(note, octave) {
+  const turned = !!note.turned, place = Detect.fitHomography([[0, 0], [14, 0], [14, 1], [0, 1]].map((p, i) => [...p, ...note.quad[i].map(v => (turned ? 1 - v : v))]));
+  const at = (u, v) => Detect.apply(place, u - 2 - 7 * octave, v), bend = new Map(note.bends.map(([k, d]) => [k + 2 + 7 * octave, d])); // key C1 starts at 2
+  const inside = n => [KEYS[n].x0 + 0.2, KEYS[n].x1 - 0.2].every(u => [0.4, 0.95].every(v => { const [x, y] = at(u, v); return x > -0.004 && x < 1.004 && y > -0.02 && y < 1.02; }));
+  const whites = Object.keys(KEYS).map(Number).filter(n => !KEYS[n].black && inside(n)); if (whites.length < 8) return null;
+  const lo = whites[0], hi = whites.at(-1), a = KEYS[lo].x0, b = KEYS[hi].x1, nudge = {};
+  for (const n of whites) { const d = [KEYS[n].x0, KEYS[n].x1].map(u => bend.get(u)).filter(v => v !== undefined); if (d.length) nudge[n] = d.reduce((x, y) => x + y, 0) / d.length; }
+  const c = [at(a, 0), at(b, 0), at(b, 1), at(a, 1)]; if (c.flat().some(v => !number(v, -2, 3))) return null;
+  return { c, top: [[c[0][0], 0.06], [c[1][0], 0.06]], nudge, lo, hi, moved: true };
+}
+function phoneFound(note) {
+  const ok = Array.isArray(note.quad) && note.quad.length === 4 && note.quad.every(p => Array.isArray(p) && p.length === 2 && p.every(v => number(v, -20, 20)))
+    && Array.isArray(note.bends) && note.bends.length < 100 && note.bends.every(p => Array.isArray(p) && Number.isInteger(p[0]) && number(p[1], -1, 1));
+  // Every octave looks alike, so take the one nearest to the old position. Only when that is not clear, ask for a key.
+  const old = cal, all = ok ? [-3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8].map(octave => ({ octave, c: calFromPhone(note, octave) })).filter(x => x.c) : [];
+  const width = x => x.c.hi - x.c.lo, most = Math.max(...all.map(width)), fits = all.filter(x => width(x) >= most - 2);
+  if (!fits.length) { phoneSay({ step: 'failed', text: 'Too few keys are in the light.' }).catch(() => {}); return; }
+  const mid = x => { const u = (KEYS[old.lo].x0 + KEYS[old.hi].x1) / 2, p = Detect.apply(calPlace(old), u, 0.9); return Math.abs(Detect.apply(Detect.invert(calPlace(x.c)), ...p)[0] - u); }; // white keys between old and new
+  const best = fits.reduce((a, b) => (mid(b) < mid(a) ? b : a)), sure = old.moved && !note.turned && mid(best) < 2.6;
+  phone.before = { cal: structuredClone(cal), flip: $('flip').checked };
+  phone.found = note; phone.step = 'press';
+  if (note.turned) { $('flip').checked = !$('flip').checked; $('flip').dispatchEvent(new Event('input')); }
+  phoneOctave(best.octave);
+  if (sure) phoneDone(); else phoneSay({ step: 'press' }).catch(() => {});
+}
+const calPlace = c => Detect.fitHomography([[KEYS[c.lo].x0, 0], [KEYS[c.hi].x1, 0], [KEYS[c.hi].x1, 1], [KEYS[c.lo].x0, 1]].map((p, i) => [...p, ...c.c[i]]));
+function phoneOctave(octave) {
+  const next = calFromPhone(phone.found, octave); if (!next) return false;
+  phone.octave = octave; cal = next; saveCal(); rangeUi();
+  let c = null; for (let n = 24; n <= 108; n += 12) if (lit(n) && (c === null || Math.abs(n - (cal.lo + cal.hi) / 2) < Math.abs(c - (cal.lo + cal.hi) / 2))) c = n;
+  phone.key = c ?? cal.lo;
+  if (phone.step === 'press') phoneUi('Press the glowing key on the piano. That tells Key Rain which octave it is.');
+  return true;
+}
+function phonePressed(n) {
+  const shift = (n - phone.key) / 12;
+  if (!Number.isInteger(shift)) return phoneUi(`That was ${keyName(n)}. Press the key that glows green.`, true);
+  if (shift && !phoneOctave(phone.octave + shift)) return phoneUi('That octave does not fit the picture. Press the key that glows green.', true);
+  phoneDone();
+}
+function phoneDone() {
+  phone.step = 'done'; phoneSay({ step: 'done' }).catch(() => {});
+  phoneStop('Lined up. If the names on the keys are an octave off, use the buttons below. You can still move the points by hand.');
+  if (phone.remote) { phone.remote = false; if (state.calibrating) toggleCalibration(); }
+}
+$('phoneStart').onclick = phoneStart;
+$('phoneCancel').onclick = () => phoneStop();
+$('phoneLower').onclick = () => phoneOctave(phone.octave - 1);
+$('phoneHigher').onclick = () => phoneOctave(phone.octave + 1);
+$('phoneRight').onclick = phoneDone;
+$('phoneUndo').onclick = () => { cal = phone.before.cal; saveCal(); if ($('flip').checked !== phone.before.flip) { $('flip').checked = phone.before.flip; $('flip').dispatchEvent(new Event('input')); } phone.before = phone.found = null; rangeUi(); phoneUi(); $('phoneHint').textContent = 'The earlier position is back.'; };
 
 // ---------- which keys the light reaches ----------
 function setRange(lo, hi) {
@@ -578,9 +746,9 @@ function keepInPlace(lo, hi) {
   const [a, b] = cal.c, [tl, tr] = cal.top, dx = b[0] - a[0], dy = b[1] - a[1];
   const top = x => {
     const p = map(x, 0), f = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy || 1);
-    return [tl[0] + (tr[0] - tl[0]) * f, tl[1] + (tr[1] - tl[1]) * f].map(inPicture);
+    return [tl[0] + (tr[0] - tl[0]) * f, tl[1] + (tr[1] - tl[1]) * f].map(reach);
   };
-  const corners = [map(xa, 0), map(xb, 0), map(xb, 1), map(xa, 1)].map(p => p.map(inPicture));
+  const corners = [map(xa, 0), map(xb, 0), map(xb, 1), map(xa, 1)].map(p => p.map(reach));
   cal.top = [top(xa), top(xb)];
   cal.c = corners;
 }
@@ -606,6 +774,12 @@ function rangeUi() {
 // ---------- beamer window ----------
 let beamer = null, beamerCanvas = null;
 let beamerBlocked = false;
+// F: in the beamer window that window, otherwise the picture on this screen
+function toggleFull(where) {
+  const inBeamer = beamer && !beamer.closed && where === beamer, doc = inBeamer ? beamer.document : document;
+  if (doc.fullscreenElement) doc.exitFullscreen();
+  else (inBeamer ? doc.documentElement : $('stage')).requestFullscreen().catch(() => {});
+}
 function beamerUi() {
   const open = beamer && !beamer.closed, full = open && !!beamer.document.fullscreenElement;
   const text = full ? 'Beamer is on' : open ? 'Make beamer full screen' : beamerBlocked ? 'Click again to open' : 'Open on beamer';
@@ -638,6 +812,7 @@ async function openBeamer() {
   doc.body.innerHTML = '<canvas style="display:block;width:100vw;height:100vh;touch-action:none"></canvas>' +
     '<div style="position:fixed;top:10px;left:0;right:0;text-align:center;color:#888;font:14px system-ui;pointer-events:none">Click once for full screen</div>';
   beamerCanvas = doc.querySelector('canvas');
+  beamerCanvas.getContext('2d', { alpha: false, desynchronized: true }); // straight to the screen, without waiting in the browser's queue
   const hint = doc.querySelector('div');
   bindPointer(beamerCanvas);
   beamerCanvas.addEventListener('click', () => doc.documentElement.requestFullscreen?.());
@@ -658,13 +833,21 @@ function startLoop() {
     const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000);
     last = now;
     step(dt);
-    for (const p of state.particles) { p.u += p.du * dt; p.v += p.dv * dt; p.dv += 1.8 * dt; p.life -= dt * 1.4; }
-    state.particles = state.particles.filter(p => p.life > 0);
     fx.update(dt);
+    fx.pace(dt);
     render(now);
+    remote.tick(now);
+    awake.tick(now);
     host().requestAnimationFrame(frame);
   };
   host().requestAnimationFrame(frame);
+}
+// A key press goes to the beamer right away instead of with the next frame. Keys of one chord share a picture.
+let showing = false;
+function showNow() {
+  if (showing || !beamer || beamer.closed || !beamerCanvas) return;
+  showing = true;
+  queueMicrotask(() => { showing = false; render(performance.now(), true); });
 }
 setInterval(() => { if (performance.now() - last > 500) startLoop(); }, 500);
 
@@ -695,7 +878,8 @@ function drawLive() {
 
 const preview = $('preview');
 const put = (id, text) => { if ($(id).textContent !== text) $(id).textContent = text; };
-function render(now) {
+const picture = document.createElement('canvas');
+function render(now, beamerOnly = false) {
   const live = beamer && !beamer.closed && beamerCanvas;
   // In full screen the picture is pinned to the screen, not the window: a browser banner that appears
   // at the top (Chrome shows one while an extension controls the tab) covers it instead of moving it.
@@ -705,21 +889,40 @@ function render(now) {
   if (live) {
     Object.assign(beamerCanvas.style, { position: 'fixed', left: '0', bottom: '0', width: bw + 'px', height: bh + 'px' });
     const dpr = beamer.devicePixelRatio || 1;
-    // only the beamer picture is turned; the preview stays the way you see the keys
-    beamerCanvas.style.transform = beamer.document.querySelector('div').style.transform = $('flip').checked ? 'rotate(180deg)' : '';
-    draw(fit(beamerCanvas, Math.round(bw * dpr), Math.round(bh * dpr)), beamerCanvas.width, beamerCanvas.height, now);
+    // Drawn out of sight first: the beamer shows its canvas at once, so it must only ever get finished pictures.
+    // Only the beamer picture is turned; the preview stays the way you see the keys.
+    const W = Math.round(bw * dpr), H = Math.round(bh * dpr), turned = $('flip').checked, out = fit(beamerCanvas, W, H);
+    draw(fit(picture, W, H), W, H, now);
+    out.setTransform(turned ? -1 : 1, 0, 0, turned ? -1 : 1, turned ? W : 0, turned ? H : 0);
+    out.drawImage(picture, 0, 0);
+    beamer.document.querySelector('div').style.transform = turned ? 'rotate(180deg)' : '';
+    if (beamerOnly) return;
   }
+  preview.style.width = document.fullscreenElement === $('stage') ? Math.min(innerWidth, innerHeight * bw / bh) + 'px' : '';
   const w = Math.round(preview.clientWidth * devicePixelRatio) || 800;
   const h = Math.round(w * bh / bw), ctx = fit(preview, w, h);
-  if (live) ctx.drawImage(beamerCanvas, 0, 0, w, h); // draw once, show twice
+  if (state.calibrating && !state.white && !state.picking) { // smaller, with room for points outside the picture
+    const s = 1 / (1 + 2 * MARGIN);
+    ctx.fillStyle = '#15181d';
+    ctx.fillRect(0, 0, w, h);
+    ctx.setTransform(s, 0, 0, s, w * MARGIN * s, h * MARGIN * s);
+    draw(ctx, w, h, now);
+    ctx.strokeStyle = '#8b94a1';
+    ctx.lineWidth = devicePixelRatio;
+    ctx.setLineDash([6 * devicePixelRatio, 5 * devicePixelRatio]);
+    ctx.strokeRect(0, 0, w, h);
+    ctx.setLineDash([]);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+  } else if (live) ctx.drawImage(picture, 0, 0, w, h); // draw once, show twice
   else draw(ctx, w, h, now);
   drawLive();
 
+  learn.ui();
   const t = Math.max(0, state.t);
-const clock = x => `${Math.floor(x / 60)}:${String(Math.floor(x % 60)).padStart(2, '0')}`;
+  const clock = x => `${Math.floor(x / 60)}:${String(Math.floor(x % 60)).padStart(2, '0')}`;
   put('time', `${clock(Math.min(t, state.end))} / ${clock(state.end)}`);
   if (document.activeElement !== $('seek')) $('seek').value = Math.round(t / (state.end || 1) * 1000);
-  put('title', state.title);
+  put('title', state.free ? 'Free play' : state.title);
   const score = typeof CLASSICAL === 'object' && CLASSICAL[state.title];
   $('title').title = score ? `Score: ${score.by}, Mutopia Project, ${score.licence}` : '';
   const due = state.waiting && state.groups[state.gi];
@@ -733,6 +936,7 @@ function updateLoopUi() {
   const { loopA: a, loopB: b, end } = state;
   $('loop').textContent = a === null ? 'Repeat a part' : b === null ? 'Set the end here' : 'Stop repeating';
   $('loop').classList.toggle('on', a !== null);
+  if (learn.drill) $('loop').textContent = 'Stop the drill';
   $('loopMark').hidden = a === null;
   if (a !== null) Object.assign($('loopMark').style, { left: a / end * 100 + '%', width: Math.max(0.6, ((b ?? a) - a) / end * 100) + '%' });
 }
@@ -742,8 +946,18 @@ function labels() {
   $('lagOut').textContent = $('lag').value + ' ms';
   $('volumeOut').textContent = $('volume').value + ' %';
   $('powerOut').textContent = $('power').value + ' %';
-  $('volumeRow').hidden = $('out').value === 'off';
+  for (const id of ['edgeWidth', 'edgeGlow', 'edgeShade']) $(id + 'Out').textContent = $(id).value + ' %';
+  $('edgeOwnRow').hidden = $('edgeColor').value !== 'own';
+  $('soundRows').hidden = $('out').value === 'off';
+  const t = tuningOf($('piano').value), signed = x => (x > 0 ? '+' : '') + x;
+  for (const k in TUNE) $(k).value = t[k];
+  $('pitchOut').textContent = `A = ${t.pitch} Hz`;
+  $('brightOut').textContent = signed(t.bright);
+  $('roomOut').textContent = t.room + ' %';
+  $('touchOut').textContent = t.touch ? signed(t.touch) + (t.touch < 0 ? ' lighter' : ' heavier') : 'normal';
+  $('tuneReset').disabled = !tunings[$('piano').value];
   $('waitRow').hidden = $('hands').value === 'none';
+  document.body.classList.toggle('free', state.free);
   document.querySelectorAll('select[data-segments]').forEach(s => s.showChoice?.());
 }
 
@@ -781,18 +995,30 @@ document.querySelectorAll('select[data-segments]').forEach(segments);
 function songMenu() {
   $('song').replaceChildren();
   const listed = Object.values(GROUPS).flat(), more = Object.keys(SONGS).filter(n => !listed.includes(n));
-  for (const [label, names] of [['Your files', more], ...Object.entries(GROUPS)]) {
+  const mine = Object.keys(takes.list), files = more.filter(n => !takes.list[n]);
+  for (const [label, names] of [['Your recordings', mine], ['Your files', files], ...Object.entries(GROUPS)]) {
     if (!names.length) continue;
     const g = document.createElement('optgroup');
     g.label = label;
     for (const name of names) g.append(new Option(name, name));
     $('song').append(g);
   }
+  remote.touch();
 }
+takes.init();
 songMenu();
+function choose(name) {
+  takes.restore();
+  $('song').value = name;
+  localStorage.setItem('keyrain.song', name);
+  setPlaying(false);
+  load(SONGS[name](), name);
+}
+for (const p in PIANOS) $('piano').add(new Option(p, p));
+outputMenu();
 const lastSong = localStorage.getItem('keyrain.song');
 $('song').value = SONGS[lastSong] ? lastSong : 'Ode to Joy (Beethoven)';
-for (const id of ['speed', 'fall', 'lag', 'hands', 'names', 'wait', 'flip', 'power', 'shuffle', 'volume', 'out']) {
+for (const id of ['speed', 'fall', 'lag', 'hands', 'names', 'wait', 'flip', 'power', 'edgeKind', 'edgeColor', 'edgeOwn', 'edgeWidth', 'edgeGlow', 'edgeShade', 'volume', 'out', 'piano']) {
   const el = $(id), prop = el.type === 'checkbox' ? 'checked' : 'value';
   const stored = localStorage.getItem('keyrain.' + id);
   if (stored !== null) el[prop] = prop === 'checked' ? stored === 'true' : stored;
@@ -801,10 +1027,32 @@ for (const id of ['speed', 'fall', 'lag', 'hands', 'names', 'wait', 'flip', 'pow
     localStorage.setItem('keyrain.' + id, el[prop]);
     labels();
     if (id === 'out' || id === 'volume') setSpeaker();
+    if (id === 'piano') setPiano();
+    if (id === 'hands') takes.before = null;
+    if (id === 'speed' && learn.drill) { learn.drill.speed = +el.value; learn.drill.target = Math.max(learn.drill.target, +el.value); }
     if (['hands', 'wait'].includes(id)) { buildGroups(); seek(state.t); }
   });
 }
-$('song').onchange = () => { localStorage.setItem('keyrain.song', $('song').value); setPlaying(false); load(SONGS[$('song').value](), $('song').value); };
+$('edgeReset').onclick = () => {
+  for (const [id, v] of Object.entries({ edgeKind: 'look', edgeColor: 'look', edgeOwn: '#ffffff', edgeWidth: 100, edgeGlow: 100, edgeShade: 100 })) { $(id).value = v; localStorage.removeItem('keyrain.' + id); }
+  labels();
+};
+function tune(change) { // every piano keeps its own tuning
+  const p = $('piano').value;
+  if (change) tunings[p] = { ...tunings[p], ...change }; else delete tunings[p];
+  localStorage.setItem('keyrain.tunings', JSON.stringify(tunings));
+  labels();
+  setPiano();
+}
+for (const k in TUNE) $(k).oninput = () => tune({ [k]: +$(k).value });
+$('tuneReset').onclick = () => tune(null);
+$('song').onchange = () => choose($('song').value);
+$('mode').addEventListener('input', () => setFree($('mode').value === 'free'));
+$('drill').onclick = () => { if (learn.drill) { learn.stop(); setPlaying(false); } else learn.start(); };
+$('record').onclick = () => { if (takes.now) takes.stop(); else takes.start(); };
+$('replay').onclick = () => takes.replay();
+$('takeName').onchange = () => takes.rename($('takeName').value);
+$('takeDelete').onclick = () => { if (takes.sure) takes.remove(); else { takes.sure = true; $('takeDelete').textContent = 'Really delete? Click again'; } };
 $('file').onchange = async () => {
   const file = $('file').files[0];
   if (!file) return;
@@ -819,10 +1067,14 @@ $('file').onchange = async () => {
   $('file').value = '';
 };
 $('play').onclick = () => { if (state.calibrating) toggleCalibration(); setPlaying(!state.playing); };
-$('restart').onclick = () => seek(-opt.fall * opt.speed);
-$('seek').oninput = () => seek($('seek').value / 1000 * state.end);
+$('full').onclick = () => toggleFull(window);
+let still = 0;
+$('stage').addEventListener('pointermove', () => { $('stage').classList.remove('idle'); clearTimeout(still); still = setTimeout(() => $('stage').classList.add('idle'), 2000); });
+$('restart').onclick = () => { learn.stop(); seek(-opt.fall * opt.speed); };
+$('seek').oninput = () => { learn.stop(); seek($('seek').value / 1000 * state.end); };
 $('seek').onchange = () => $('seek').blur();
 $('loop').onclick = () => {
+  if (learn.drill) { learn.stop(); setPlaying(false); return; }
   if (state.loopA === null) state.loopA = Math.max(0, state.t);
   else if (state.loopB !== null) state.loopA = state.loopB = null;
   else if (state.t > state.loopA + 0.5) state.loopB = state.t;
@@ -848,19 +1100,29 @@ $('openBeamer').onclick = openBeamer;
 document.querySelectorAll('button').forEach(b => b.addEventListener('click', e => { if (e.detail) b.blur(); }));
 addEventListener('keydown', onKey);
 
-for (const [id, st] of Object.entries(STYLES)) {
+// from calm to extreme
+const LEVELS = ['', 'Calm', 'Lively', 'Flashy', 'Extreme'];
+let group = 0;
+function lookButton(id, name) {
   const b = document.createElement('button');
   b.dataset.id = id;
-  b.style.backgroundImage = `url(looks/${id}.webp)`; // a real frame of the look
-  b.append(Object.assign(document.createElement('span'), { textContent: st.name }));
+  if (id === 'random') b.title = 'Changes by itself: in a song where the melody or rhythm changes, otherwise after a while';
+  b.style.backgroundImage = `url(looks/${id}.webp?v=15)`; // a real frame of the look
+  b.append(Object.assign(document.createElement('span'), { textContent: name }));
   b.onclick = e => { fx.set(id); if (e.detail) b.blur(); };
   $('styles').append(b);
 }
-fx.set(STYLES[localStorage.getItem('keyrain.style')] ? localStorage.getItem('keyrain.style') : 'inferno');
+for (const [id, st] of Object.entries(STYLES)) {
+  const level = Math.floor(st.wild);
+  if (level !== group) { group = level; $('styles').append(Object.assign(document.createElement('h3'), { textContent: LEVELS[level] })); }
+  lookButton(id, st.name);
+  if (id === 'original') lookButton('random', 'Random');
+}
+fx.set(STYLES[localStorage.getItem('keyrain.style')] || localStorage.getItem('keyrain.style') === 'random' ? localStorage.getItem('keyrain.style') : 'inferno');
 labels();
 bindPointer(preview);
 load(SONGS[$('song').value](), $('song').value);
 initMidi();
 startLoop();
 
-window.keyRain = { state, noteOn, noteOff }; // handy for testing without a piano
+window.keyRain = { state, noteOn, noteOff, pedal, learn, takes, free, fx, remote }; // handy for testing without a piano

@@ -10,8 +10,9 @@ const GLSL_HEAD = `
 precision highp float;
 varying vec2 v;
 uniform vec4 B;            // left, right, top (up is positive here), height where notes start
-uniform float t, head, flash;
-uniform sampler2D H, G;
+uniform float t, head, flash, kick;   // kick: 0..1, swells with every key press
+uniform sampler2D H, G, wT, dT;   // wT: water surface, dT: ink
+uniform vec3 mask;               // looks change into each other: how far, which way, on or off
 uniform vec3 cR, cL;
 float h1(float n){ return fract(sin(mod(n, 997.)) * 43758.5453); }
 float h2(vec2 p){ p = mod(p, 289.); p = fract(p * vec2(.12334, .45621)); p += dot(p, p + 45.32); return fract(p.x * p.y * 95.43); }
@@ -21,10 +22,17 @@ float fbm(vec2 p){ float a = .5, s = 0.; for (int i = 0; i < 4; i++) { s += a*ns
 vec3 hist(float x, float age){ age = max(age, 0.);
   return texture2D(H, vec2(x/1000., (head - .5 - age*50.)/256.)).rgb * smoothstep(4.9, 3.9, age); }
 vec3 soft(float x, float age, float w){ vec3 s = vec3(0.); for (int i = -4; i <= 4; i++) { float k = float(i)/2.; s += hist(x + k*w, age)*exp(-k*k*.9); } return s*.27; }
+float wh(vec2 q){ return texture2D(wT, q).r; }                       // water: x along the keys, y away from them, 0..1
+vec2 wn(vec2 q){ vec2 e = vec2(1./320., 1./160.); return vec2(wh(q + vec2(e.x, 0.)) - wh(q - vec2(e.x, 0.)), wh(q + vec2(0., e.y)) - wh(q - vec2(0., e.y))); }
+mat2 rot(float a){ float c = cos(a), s = sin(a); return mat2(c, -s, s, c); }
 float top3(vec3 c){ return max(c.r, max(c.g, c.b)); }
 `;
 const GLSL_MAIN = `
-void main(){ vec2 p = vec2(mix(B.x, B.y, v.x), v.y*B.z); gl_FragColor = vec4(max(scene(p, p.y/B.w), 0.), 1.); }`;
+void main(){ vec2 p = vec2(mix(B.x, B.y, v.x), v.y*B.z); vec3 c = max(scene(p, p.y/B.w), 0.); c *= 1. + .3*kick; c /= 1. + .22*max(top3(c) - .6, 0.);
+  float a = 1.; if (mask.z > .5) { // a soft edge sweeps through, glowing faintly
+    float y = p.y/B.w, x = (p.x - 500.)/B.w, n = (fbm(vec2(x, y)*3.4 + t*.25) - .47)*.55, d = mask.y < .5 ? y/1.15 : mask.y < 1.5 ? 1. - y/1.15 : mask.y < 2.5 ? length(vec2(x, y - .5))/1.25 : .5 + n*1.5;
+    a = smoothstep(0., .42, mask.x*1.6 - .02 - clamp(d + n*.6, 0., 1.)); c += (cL + cR)*.5*pow(4.*a*(1. - a), 3.)*.16; }
+  gl_FragColor = vec4(min(c, 1.)*a, a); }`;
 
 const SCENES = {
   inferno: `vec3 scene(vec2 p, float y){
@@ -180,7 +188,7 @@ const box = (ctx, q, r = 3, grow = 0) => { ctx.beginPath(); ctx.roundRect(q.x - 
 
 // ---------- engine ----------
 const fx = {
-  id: 'original', parts: [], energy: new Map(), queue: [], streak: 0, flash: 0, lastFlash: -9, clock: 0, titleAt: -9, shuffleAt: 0,
+  id: 'original', parts: [], energy: new Map(), queue: [], streak: 0, flash: 0, kick: 0, kickShown: 0, recent: [], lastWave: -9, banners: null, lastFlash: -9, clock: 0, titleAt: -9, shuffleAt: 0,
   height: 420, wave: new Float32Array(161), waveV: new Float32Array(161), rowClock: 0,
   hist: new Uint8Array(256 * 4), gl: null, programs: {}, boost: 1,
 
@@ -188,30 +196,67 @@ const fx = {
   get power() { return $('power').value / 100; },
 
   // colour of a note: hands always stay two clearly different colour families
-  color(n, h) { return this.style.pitch ? this.style.pitch(n, h) : this.style[h]; },
+  color(n, h) {
+    const own = this.tone(this.style, n, h), c = this.from ? mixc(this.tone(STYLES[this.from.id], n, h), own, this.mix) : own, tint = state.free && performance.now() - free.chordAt < 6000 && free.tint();
+    return tint ? mixc(c, tint, 0.7) : c; // free play: the chord gives the colour
+  },
+  get wild() { return Math.floor(this.style.wild); },
   hand(n) { return n < 60 ? 'L' : 'R'; },
 
+  // chosen by hand: a look, or "random"
   set(id) {
-    if (!STYLES[id]) return;
-    this.id = id; this.parts = []; this.queue = []; this.wave.fill(0); this.waveV.fill(0);
-    this.titleAt = this.clock; this.shuffleAt = this.clock;
+    if (id !== 'random' && !STYLES[id]) return;
     localStorage.setItem('keyrain.style', id);
+    if (id === 'random') random.start(); else { random.on = false; this.banners = null; this.titleAt = this.clock; this.blend(id, 0.9); }
     document.querySelectorAll('#styles button').forEach(b => { b.classList.toggle('on', b.dataset.id === id); b.setAttribute('aria-pressed', b.dataset.id === id); });
   },
-  next(d = 1) { const ids = Object.keys(STYLES); this.set(ids[(ids.indexOf(this.id) + d + ids.length) % ids.length]); },
+  get chosen() { return random.on ? 'random' : this.target; },
+  get target() { return this.pending?.id ?? this.id; }, // the look that shows or is about to
+  // one look turns into another: the backgrounds melt into each other, the notes change from the top down, the colours glide
+  blend(id, seconds) {
+    this.pending = null; if (id === this.id) return;
+    if (this.X && this.gl && !this.programs[id]?.warm) { this.pending = { id, seconds, since: this.clock }; return; } // first get it ready, then change without a hitch
+    this.from = this.X ? { id: this.id, k: 0, seconds, way: Math.random() * 4 | 0 } : null; this.id = id; this.queue = [];
+    if (this.id === 'original') this.parts = [];
+  },
+  get mix() { const k = this.from?.k ?? 1; return k * k * (3 - 2 * k); },
+  tone(st, n, h) { return st.pitch ? st.pitch(n, h) : st[h]; },
+  next(d = 1) { if (random.on) return random.skip(); const ids = Object.keys(STYLES); this.set(ids[(ids.indexOf(this.target) + d + ids.length) % ids.length]); },
 
   x(n) { const k = KEYS[n]; return this.X ? this.X((k.x0 + k.x1) / 2) : 500; },
 
   // a key was struck (by you, or by the piano when it plays by itself)
   hit(n, h, vel = 90, ok = true) {
     if (!lit(n) || this.id === 'original') return;
-    const c = ok === false ? WRONG : this.color(n, h), v = 0.55 + 0.6 * vel / 127;
+    const hard = vel / 127, c = ok === false ? WRONG : this.color(n, h), v = state.free ? 0.3 + 1.15 * hard * hard : 0.55 + 0.6 * hard; // free play answers to the touch much more
     this.energy.set(n, { c, e: v, v });
     if (ok === false) { this.streak = 0; this.sparks(this.x(n), WRONG, 10, 120); return; }
     if (ok) { this.streak++; if (this.streak % 25 === 0) this.finale(0.8); }
-    this.style.hit?.(this.x(n), c, v * this.boost, n);
-    this.add({ k: 'flash', x: this.x(n), y: 0, r: 60 * v, c, life: 1, decay: 4 });
+    const x = this.x(n), wild = this.wild, w = v * this.boost;
+    this.style.hit?.(x, c, w, n);
+    if (this.style.water && this.gl) sim.drop(x / 1000, 0.03, 0.022, -0.55 * v);
+    this.add({ k: 'flash', x, y: 0, r: (52 + 16 * wild) * v, c, decay: 4 });
+    this.kick = Math.min(1, this.kick + 0.32 * v);
+    if (wild >= 2) { // light that shoots along the edge of the keys
+      for (const d of [-1, 1]) this.add({ k: 'glow', x, y: -3, vx: d * (260 + 150 * wild) * w, drag: 2.4, decay: 1.9, size: 6 + 3 * wild, c });
+      if (this.style.wild !== 3.5) this.add({ k: 'column', x, y: 0, w: (6 + 3 * wild) * w, h: (0.25 + 0.17 * wild) * w, c, decay: 2.6 });
+    }
+    if (wild >= 3) this.sparks(x, mixc(c, WHITE, 0.35), 7 * (wild - 1), 520 * w, { g: 150, decay: 1.3 });
+    if (wild >= 4 && (hard > 0.72 || ok) && this.parts.length < 900) this.add({ k: 'shock', x, r: 170 * w, c, decay: 2.3 });
+    this.recent = this.recent.filter(r => this.clock - r.at < 0.08); this.recent.push({ at: this.clock, x, c });
+    if (this.recent.length >= 3 && this.clock - this.lastWave > 0.35 && wild >= 2) { // a chord: one big wave
+      this.lastWave = this.clock; const mid = this.recent.reduce((sum, r) => sum + r.x, 0) / this.recent.length;
+      this.add({ k: 'shock', x: mid, r: (190 + 130 * wild) * w, c: mixc(c, this.recent[0].c, 0.5), decay: 1.35 });
+    }
   },
+  // free play: a chord was recognised
+  chord(c, keys, vel) {
+    if (this.id === 'original' || !this.X) return;
+    const xs = keys.filter(lit).map(n => this.x(n)); if (!xs.length) return; const mid = xs.reduce((a, b) => a + b) / xs.length, v = 0.5 + 0.9 * vel / 127;
+    this.add({ k: 'shock', x: mid, r: 620 * v, c, decay: 0.95 });
+    for (let i = 0; i < 40 * v * this.power; i++) this.add({ k: 'glow', x: rnd(0, 1000), y: -rnd(2, 30), vy: rnd(-260, -60) * v, vx: rnd(-20, 20), drag: 0.5, decay: rnd(0.35, 0.7), size: rnd(4, 12), c: mixc(c, WHITE, rnd(0.4)) });
+  },
+  banner(text) { this.banners = { text, at: this.clock }; },
   // a run of hits across the whole keyboard: every 25 right notes, and at the end of a song
   finale(seconds = 2.2) {
     if (this.id === 'original') return;
@@ -222,7 +267,7 @@ const fx = {
     }
   },
 
-  add(p) { if (this.parts.length < 1400) this.parts.push({ vx: 0, vy: 0, g: 0, drag: 0, life: 1, decay: 1, ...p }); },
+  add(p) { if (this.parts.length < 1800) this.parts.push({ vx: 0, vy: 0, g: 0, drag: 0, life: 1, decay: 1, ...p }); },
   sparks(x, c, count, speed, extra = {}) {
     for (let i = 0; i < count * this.power; i++) {
       const a = -Math.PI * rnd(0.12, 0.88), s = speed * rnd(0.3, 1.2);
@@ -231,22 +276,27 @@ const fx = {
   },
 
   update(dt) {
-    this.clock += dt; this.dt = dt;
-    if (this.id === 'original') return;
+    this.clock += dt; this.dt = dt; this.frame = (this.frame || 0) + 1;
+    random.tick(dt);
+    if (this.pending) { const p = this.pending; this.prepare(p.id); if (this.clock - p.since > 4) this.programs[p.id].warm = true; if (this.programs[p.id].warm) this.blend(p.id, p.seconds); }
+    if (this.from && (this.from.k += dt / this.from.seconds) >= 1) this.from = null;
+    const now2 = [this.style, this.from && STYLES[this.from.id]];
+    if (this.gl) sim.step(dt, now2.some(s => s?.water), now2.some(s => s?.ink));
+    if (this.id === 'original') { this.energy.clear(); this.record(dt); return; }
     this.boost = (1 + Math.min(this.streak, 40) / 80);
     this.flash = Math.max(0, this.flash - dt * 3);
-    if ($('shuffle').checked && this.clock - this.shuffleAt > 20) {
-      const ids = Object.keys(STYLES).filter(i => i !== 'original' && i !== this.id);
-      this.set(pick(ids));
-    }
+    this.kick = Math.max(0, this.kick - dt * 1.8); this.kickShown += (this.kick - this.kickShown) * Math.min(1, dt * 7); // swells softly, never a strobe
     this.queue = this.queue.filter(q => {
       if (q.at > this.clock) return true;
+      if (q.run) { q.run(); return false; }
       this.style.hit?.(q.x, this.style[q.h] || this.color(q.h === 'R' ? 76 : 48, q.h), 1.1, 60);
       return false;
     });
     const sounding = new Set([...state.held.keys(), ...[...state.autoOn].map(o => o.n)]);
     for (const [n, k] of this.energy) {
-      const goal = sounding.has(n) ? 0.6 * k.v : 0;
+      const down = sounding.has(n), rings = !down && state.free && free.pedal && k.e > 0.06; // the pedal keeps the light ringing
+      if (rings) { k.e -= k.e * dt * 0.45; if (rnd() < dt * 5) this.style.sustain?.(this.x(n), k.c, k.e * 0.6, 0.02, n); continue; }
+      const goal = down ? 0.6 * k.v : 0;
       k.e += (goal - k.e) * Math.min(1, dt * (goal ? 5 : 9));
       if (!goal && k.e < 0.02) { this.energy.delete(n); continue; }
       if (goal) this.style.sustain?.(this.x(n), k.c, k.e, dt, n);
@@ -259,7 +309,7 @@ const fx = {
       if (p.life <= 0 && p.end) p.end(p);
     }
     this.parts = this.parts.filter(p => p.life > 0);
-    if (this.id === 'deepsea') this.stepWave(dt);
+    if (this.id === 'deepsea' || this.from?.id === 'deepsea') this.stepWave(dt);
     this.record(dt);
   },
 
@@ -274,9 +324,9 @@ const fx = {
   // ---- WebGL background ----
   initGl() {
     const canvas = document.createElement('canvas');
-    const gl = canvas.getContext('webgl', { alpha: false, antialias: false, powerPreference: 'high-performance' });
+    const gl = ['webgl2', 'webgl'].reduce((g, kind) => g || canvas.getContext(kind, { alpha: true, premultipliedAlpha: true, antialias: false, preserveDrawingBuffer: true, powerPreference: 'high-performance' }), null);
     if (!gl) { this.gl = false; return; }
-    this.gl = gl;
+    this.gl = gl; this.parallel = gl.getExtension('KHR_parallel_shader_compile');
     gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
     gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
@@ -295,20 +345,24 @@ const fx = {
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
     texture(0, true);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 256, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(256 * 256 * 4));
+    sim.init(gl);
   },
-  program(id) {
-    if (this.programs[id]) return this.programs[id];
-    const gl = this.gl, p = gl.createProgram();
-    for (const [type, src] of [[gl.VERTEX_SHADER, 'attribute vec2 a; varying vec2 v; void main(){ v = a*.5 + .5; gl_Position = vec4(a, 0., 1.); }'],
-      [gl.FRAGMENT_SHADER, GLSL_HEAD + SCENES[id] + GLSL_MAIN]]) {
-      const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
-      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.error('shader', id, gl.getShaderInfoLog(s));
-      gl.attachShader(p, s);
-    }
-    gl.bindAttribLocation(p, 0, 'a'); gl.linkProgram(p); gl.useProgram(p);
-    const u = {}; for (const k of ['B', 't', 'head', 'flash', 'H', 'G', 'cR', 'cL']) u[k] = gl.getUniformLocation(p, k);
-    gl.uniform1i(u.H, 0); gl.uniform1i(u.G, 1);
-    return (this.programs[id] = { p, u });
+  // starts building a look's shader in the background and warms it up, so that switching to it costs no frame
+  prepare(id) {
+    if (!this.gl || this.programs[id]?.warm) return; const e = this.programs[id] ?? this.build(id), gl = this.gl;
+    if (this.parallel && !gl.getProgramParameter(e.p, this.parallel.COMPLETION_STATUS_KHR)) return;
+    this.finish(id); if (sim.warm(STYLES[id])) return; e.warm = true; this.shade(id, 8, 8, { left: 0, right: 1000, top: 500 }, null); this.drawn = null;
+  },
+  build(id) {
+    const gl = this.gl, p = gl.createProgram(), list = [];
+    for (const [type, src] of [[gl.VERTEX_SHADER, SIM_VERTEX], [gl.FRAGMENT_SHADER, GLSL_HEAD + (!sim.ok && SCENES[id + 'Flat'] || SCENES[id]) + GLSL_MAIN]]) { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); gl.attachShader(p, s); list.push(s); }
+    gl.bindAttribLocation(p, 0, 'a'); gl.linkProgram(p); return (this.programs[id] = { p, list });
+  },
+  finish(id) {
+    const gl = this.gl, e = this.programs[id] ?? this.build(id); if (e.u) return e;
+    if (!gl.getProgramParameter(e.p, gl.LINK_STATUS)) console.error('shader', id, ...e.list.map(s => gl.getShaderInfoLog(s)));
+    gl.useProgram(e.p); e.u = {}; for (const k of ['B', 't', 'head', 'flash', 'kick', 'H', 'G', 'cR', 'cL', 'wT', 'dT', 'mask']) e.u[k] = gl.getUniformLocation(e.p, k);
+    ['H', 'G', 'wT', 'dT'].forEach((k, i) => gl.uniform1i(e.u[k], i)); return e;
   },
   // write what is sounding now into the scrolling record, 50 rows a second
   record(dt) {
@@ -327,25 +381,47 @@ const fx = {
     const gl = this.gl; gl.activeTexture(gl.TEXTURE0);
     for (let r = Math.max(from + 1, to - 20); r <= to; r++) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, r % 256, 256, 1, gl.RGBA, gl.UNSIGNED_BYTE, row);
   },
+shade(id, w, h, b, mask) {
+    const gl = this.gl, { p, u } = this.finish(id), s = STYLES[id], three = c => c.map(x => x / 255);
+    if (mask !== undefined && w > 8 && (gl.canvas.width !== w || gl.canvas.height !== h)) { gl.canvas.width = w; gl.canvas.height = h; }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, w, h); gl.useProgram(p); sim.bind(gl);
+    gl.uniform4f(u.B, b.left, b.right, b.top, this.height); gl.uniform1f(u.t, this.clock % 3600);
+    gl.uniform1f(u.head, this.rowClock % 256); gl.uniform1f(u.flash, this.flash); gl.uniform1f(u.kick, this.kickShown * Math.min(1, this.power));
+    gl.uniform3fv(u.cR, three(s.R)); gl.uniform3fv(u.cL, three(s.L)); gl.uniform3f(u.mask, mask?.k ?? 1, mask?.way ?? 0, mask ? 1 : 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  },
+  fine: 960, // width of the background picture; goes down by itself if the computer cannot keep up
   background(ctx, b) {
     if (!this.gl) return;
-    const gl = this.gl, { p, u } = this.program(this.id), low = this.style.pixels;
-    const w = low || 640, h = Math.max(8, Math.round(w * b.top / (b.right - b.left)));
-    if (gl.canvas.width !== w || gl.canvas.height !== h) { gl.canvas.width = w; gl.canvas.height = h; }
-    gl.viewport(0, 0, w, h); gl.useProgram(p);
-    gl.uniform4f(u.B, b.left, b.right, b.top, this.height); gl.uniform1f(u.t, this.clock % 3600);
-    gl.uniform1f(u.head, this.rowClock % 256); gl.uniform1f(u.flash, this.flash);
-    const s = this.style, three = c => c.map(x => x / 255);
-    gl.uniform3fv(u.cR, three(s.R)); gl.uniform3fv(u.cL, three(s.L));
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-    ctx.imageSmoothingEnabled = !low;
-    ctx.globalAlpha = Math.min(1, 0.85 * this.power);
-    ctx.drawImage(gl.canvas, b.left, -b.top, b.right - b.left, b.top);
+    const put = (id, mask, fade = 1) => {
+      const low = STYLES[id].pixels, w = low || this.fine, h = Math.max(8, Math.round(w * b.top / (b.right - b.left))), sign = `${id} ${this.frame} ${w} ${h} ${mask?.k}`;
+      if (this.drawn !== sign) { this.shade(id, w, h, b, mask); this.drawn = sign; } // a key pressed between two frames reuses the picture
+      ctx.imageSmoothingEnabled = !low; ctx.globalAlpha = Math.min(1, 0.85 * this.power) * fade; ctx.drawImage(this.gl.canvas, b.left, -b.top, b.right - b.left, b.top);
+    };
+    if (this.from) put(this.from.id, null, 1 - Math.pow(this.mix, 3)); // nothing of the old look is left at the end
+    put(this.id, this.from && { k: this.mix, way: this.from.way });
     ctx.globalAlpha = 1; ctx.imageSmoothingEnabled = true;
+  },
+  // too slow for some seconds: a coarser background, so notes and keys stay instant
+  pace(dt) {
+    if (document.hidden || dt > 0.09) { this.slow = 0; return; }
+    this.best = Math.min(dt, (this.best ?? 0.1) * 1.0004); // what this screen can do, 60 or 120 pictures a second or only 30
+    this.slow = Math.max(0, (this.slow || 0) + (dt > Math.max(0.019, this.best * 1.45) ? dt : -dt * 0.7)); if (this.slow > 1.5 && this.fine > 320) { this.fine = this.fine > 640 ? 640 : this.fine > 480 ? 480 : 320; this.slow = 0; }
+  },
+  // extra drawings of a look; while changing, the old ones fade out and the new ones in
+  extras(name, ctx, s) {
+    const mine = this.style[name], old = this.from && STYLES[this.from.id][name];
+    if (!this.from || mine === old) { mine?.call(this.style, ctx, s); return; }
+    const W = ctx.canvas.width, H = ctx.canvas.height, l = this.layer ??= document.createElement('canvas').getContext('2d'); if (l.canvas.width !== W || l.canvas.height !== H) { l.canvas.width = W; l.canvas.height = H; }
+    for (const [f, st, a] of [[old, STYLES[this.from.id], 1 - this.mix], [mine, this.style, this.mix]]) {
+      if (!f) continue;
+      l.setTransform(1, 0, 0, 1, 0, 0); l.globalAlpha = 1; l.globalCompositeOperation = 'source-over'; l.clearRect(0, 0, W, H); l.save(); l.setTransform(ctx.getTransform()); l.lineCap = l.lineJoin = 'round'; l.globalCompositeOperation = name === 'over' ? 'lighter' : 'source-over'; f.call(st, l, s); l.restore();
+      const op = ctx.globalCompositeOperation; ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalCompositeOperation = name === 'over' ? 'lighter' : 'source-over'; ctx.globalAlpha = a; ctx.drawImage(l.canvas, 0, 0); ctx.restore(); ctx.globalCompositeOperation = op;
+    }
   },
 
   // ---- one frame ----
-  paint(ctx, W, H, map, notes, T, speed, now) {
+  space(ctx, W, H, map) {
     const f = map.frame, k = f.size / 1000;
     this.X = u => f.along(u) / k;
     this.height = f.height / k;
@@ -355,8 +431,19 @@ const fx = {
     ctx.save();
     ctx.setTransform(f.dir[0] * k, f.dir[1] * k, -f.up[0] * k, -f.up[1] * k, f.origin[0], f.origin[1]);
     ctx.beginPath(); ctx.rect(b.left, -b.top, b.right - b.left, b.top); ctx.clip();
+    return b;
+  },
+  // Original has no picture behind its notes, only the look it replaces while that fades out
+  backdrop(ctx, W, H, map) { if (this.gl === null) this.initGl(); this.background(ctx, this.space(ctx, W, H, map)); this.extras('over', ctx, this.clock); ctx.restore(); },
+  paint(ctx, W, H, map, notes, T, speed, now) {
+    const f = map.frame, k = f.size / 1000, b = this.space(ctx, W, H, map);
     this.background(ctx, b);
     ctx.lineCap = ctx.lineJoin = 'round';
+    const calm = this.wild < 3; if (!calm) this.echoes(ctx, W, H, f, k);
+    ctx.globalCompositeOperation = 'lighter'; ctx.save(); this.extras('under', ctx, now / 1000); ctx.restore(); ctx.globalCompositeOperation = 'lighter';
+    for (const p of this.parts) if (BEHIND.has(p.k)) DRAW[p.k](ctx, p); // big shapes stay behind the notes
+    ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+    const quads = []; edges.read();
 
     const perUnit = speed * this.height / RUN;
     for (const note of notes) {
@@ -365,28 +452,48 @@ const fx = {
       const bottom = Math.min(0, -(note.t - T) * perUnit), top = Math.max(-this.height, -(note.t + note.d - gap - T) * perUnit);
       if (top >= bottom - 0.5) continue;
       const x = this.X(key.x0 + inset), w = this.X(key.x1 - inset) - x;
-      const q = { x, w, y: top, h: bottom - top, bottom, mid: x + w / 2, n: note.n, black: key.black, c: this.color(note.n, note.h), seed: (note.t * 977 + note.n * 31) | 0, sounding: bottom >= 0 };
-      ctx.fillStyle = 'rgba(0,0,0,0.6)'; box(ctx, q, 6, 4); ctx.fill(); // dark bed, so notes stand out from any background
-      ctx.save(); this.style.note(ctx, q, now / 1000); ctx.restore();
+      const q = { x, w, y: top, h: bottom - top, bottom, mid: x + w / 2, n: note.n, black: key.black, c: note.c ?? this.color(note.n, note.h), seed: note.seed ?? (note.t * 977 + note.n * 31) | 0, up: note.up, sounding: bottom >= 0 };
+      quads.push(q);
+      const old = this.from && STYLES[this.from.id], st = old?.note && -bottom / this.height < 1 - 1.15 * this.mix ? old : this.style;
+      q.look = st === old ? this.from.id : this.id; edges.under(ctx, q, q.look);
+      ctx.save(); (st.note ? st : this.style).note(ctx, q, now / 1000); ctx.restore();
       ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
-      if (key.black) { box(ctx, q, 3); ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.6; ctx.stroke(); }
-      ctx.fillStyle = '#fff'; ctx.fillRect(x, bottom - 3.2, w, 3.2);
     }
 
     ctx.globalCompositeOperation = 'lighter';
-    this.style.over?.(ctx, now / 1000);
-    for (const p of this.parts) DRAW[p.k](ctx, p);
+    this.extras('over', ctx, now / 1000);
+    for (const p of this.parts) if (!BEHIND.has(p.k)) DRAW[p.k](ctx, p);
     ctx.globalAlpha = 1;
     this.bloom(ctx, W, H);
     ctx.globalCompositeOperation = 'source-over';
 
-    const age = this.clock - this.titleAt; // name of the style, for a moment after switching
-    if (age < 2) {
-      ctx.globalAlpha = Math.min(1, age * 5, (2 - age) * 2); ctx.textAlign = 'center'; ctx.font = '800 44px system-ui';
-      ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillText(this.style.name.toUpperCase(), 502, -this.height * 0.5 + 2);
-      ctx.fillStyle = '#fff'; ctx.fillText(this.style.name.toUpperCase(), 500, -this.height * 0.5); ctx.globalAlpha = 1;
+    // whatever sparkles in front, every note keeps its outline and a bright edge that says where and when to press
+    ctx.lineJoin = 'round';
+    for (const q of quads) {
+      if (q.h < 4) continue;
+      if (q.up) { ctx.fillStyle = '#fff'; ctx.fillRect(q.x, q.y, q.w, 3); continue; }
+      if (!calm) { ctx.fillStyle = css(q.c, 0.72); box(ctx, q, edges.of(q.look).r); ctx.fill(); }
+      edges.over(ctx, q, q.look, now / 1000, !calm);
+      ctx.save(); box(ctx, q, edges.of(q.look).r); ctx.clip(); ctx.fillStyle = '#fff'; ctx.fillRect(q.x, q.bottom - 5, q.w, 5); ctx.restore();
     }
     ctx.restore();
+  },
+  // the sparks of the last moments, growing upwards and fading: drawn behind the notes
+  echoes(ctx, W, H, f, k) {
+    const w = Math.ceil(W / 3), h = Math.ceil(H / 3);
+    if (!this.echo || this.echo.canvas.width !== w || this.echo.canvas.height !== h) { const c = document.createElement('canvas'); c.width = w; c.height = h; this.echo = c.getContext('2d'); }
+    const e = this.echo, cx = (f.origin[0] + f.dir[0] * f.size / 2) / 3, cy = (f.origin[1] + f.dir[1] * f.size / 2) / 3, z = 1 + 1.1 * this.dt;
+    e.setTransform(1, 0, 0, 1, 0, 0); e.globalCompositeOperation = 'copy'; e.globalAlpha = Math.exp(-this.dt * (this.wild > 3 ? 4 : 5.5));
+    e.drawImage(e.canvas, cx - cx * z, cy - cy * z, w * z, h * z);
+    e.globalCompositeOperation = 'lighter'; e.lineCap = e.lineJoin = 'round'; e.setTransform(f.dir[0] * k / 3, f.dir[1] * k / 3, -f.up[0] * k / 3, -f.up[1] * k / 3, f.origin[0] / 3, f.origin[1] / 3);
+    for (const p of this.parts) if (p.k !== 'glyph' && p.k !== 'slice' && p.life < 0.97) DRAW[p.k](e, p);
+    e.globalAlpha = 1; ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = Math.min(0.6, 0.34 * this.power); ctx.drawImage(e.canvas, 0, 0, W, H); ctx.restore();
+  },
+  // name of a look, or how the practice goes, for a moment
+  drawBanner(ctx, map, W) {
+    const own = this.banners && this.clock - this.banners.at < 3.2, age = this.clock - (own ? this.banners.at : this.titleAt), long = own ? 3.2 : 2; if (age >= long) return;
+    const text = own ? this.banners.text : this.style.name.toUpperCase(), [x, y] = map((KEYS[cal.lo].x0 + KEYS[cal.hi].x1) / 2, -RUN * 0.55), d = map.frame.dir, size = W / (own ? 30 : 24);
+    ctx.save(); ctx.translate(x, y); ctx.rotate(Math.atan2(d[1], d[0])); ctx.globalAlpha = Math.max(0, Math.min(1, age * 5, (long - age) * 2)); ctx.textAlign = 'center'; ctx.font = `800 ${size}px system-ui`; ctx.lineJoin = 'round'; ctx.lineWidth = size / 5; ctx.strokeStyle = 'rgba(0,0,0,0.7)'; ctx.strokeText(text, 0, 0, W * 0.8); ctx.fillStyle = '#fff'; ctx.fillText(text, 0, 0, W * 0.8); ctx.restore();
   },
   // bright areas glow: shrink the picture, square it so only highlights stay, add it back enlarged
   bloom(ctx, W, H) {
@@ -404,6 +511,7 @@ const fx = {
 };
 
 // ---------- particles ----------
+const BEHIND = new Set(['flake', 'beam', 'column', 'shock', 'lantern', 'star5', 'plan', 'slice', 'laser', 'mirror', 'branch', 'ray', 'ripple']);
 const DRAW = {
   flash(ctx, p) { glow(ctx, p.x, p.y, p.r * (1.6 - p.life * 0.6), p.c, p.life); },
   spark(ctx, p) {
@@ -425,6 +533,10 @@ const DRAW = {
     const w = p.w * (0.25 + 0.75 * p.life), g = ctx.createLinearGradient(p.x - w, 0, p.x + w, 0);
     g.addColorStop(0, css(p.c, 0)); g.addColorStop(0.35, css(p.c, 0.55)); g.addColorStop(0.5, 'rgba(255,255,255,0.95)'); g.addColorStop(0.65, css(p.c, 0.55)); g.addColorStop(1, css(p.c, 0));
     ctx.globalAlpha = p.life * (p.a || 1); ctx.fillStyle = g; ctx.fillRect(p.x - w, -fx.height * 1.3, w * 2, fx.height * 1.3);
+  },
+  column(ctx, p) { // a flame of light standing on the key
+    const w = p.w * (0.4 + 0.6 * p.life), h = fx.height * p.h * (1.15 - p.life * 0.4); ctx.globalAlpha = p.life; ctx.fillStyle = vgrad(ctx, -h, 0, [0, css(p.c, 0)], [0.6, css(p.c, 0.45)], [1, css(mixc(p.c, WHITE, 0.7), 0.95)]);
+    ctx.beginPath(); ctx.moveTo(p.x - w, 0); ctx.quadraticCurveTo(p.x - w * 0.35, -h * 0.5, p.x, -h); ctx.quadraticCurveTo(p.x + w * 0.35, -h * 0.5, p.x + w, 0); ctx.fill();
   },
   shard(ctx, p) {
     ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot || 0); ctx.scale(Math.cos(p.rot * 1.7) || 0.1, 1);
@@ -473,7 +585,7 @@ const STYLES = {
       if (rnd() < fx.dt * 9 * fx.power) fx.add({ k: 'glow', x: q.mid + rnd(-8, 8), y: q.y, vx: rnd(-18, 18), vy: rnd(-70, -25), decay: 1.3, size: rnd(3, 6), c: q.c });
     },
     hit(x, c, v) {
-      for (let i = 0; i < 34 * v * fx.power; i++) fx.add({ k: 'glow', x: x + rnd(-9, 9), y: -3, vx: rnd(-85, 85), vy: rnd(-430, -90) * v, drag: 1.5, decay: rnd(0.8, 1.8), size: rnd(5, 17), c });
+      for (let i = 0; i < 52 * v * fx.power; i++) fx.add({ k: 'glow', x: x + rnd(-11, 11), y: -3, vx: rnd(-120, 120), vy: rnd(-620, -90) * v, drag: 1.5, decay: rnd(0.8, 1.8), size: rnd(5, 17), c });
       fx.sparks(x, mixc(c, [255, 220, 140], 0.5), 18, 380 * v, { g: 120 });
     },
     sustain(x, c, e, dt) { if (rnd() < dt * 45) fx.add({ k: 'glow', x: x + rnd(-10, 10), y: -2, vx: rnd(-20, 20), vy: rnd(-260, -110), drag: 0.8, decay: 1.7, size: rnd(6, 15), c }); },
@@ -489,7 +601,8 @@ const STYLES = {
       strokePts(ctx, pts, css(mixc(q.c, WHITE, 0.5), 0.6), 5); strokePts(ctx, pts, '#fff', 1.8);
     },
     hit(x, c, v) {
-      fx.add({ k: 'bolt', x, x2: x + rnd(-70, 70), y2: -fx.height * 1.15, c, decay: 2.6, seed: rnd(1e6) | 0, rough: 130, size: v, branches: 3 });
+      fx.add({ k: 'bolt', x, x2: x + rnd(-70, 70), y2: -fx.height * 1.15, c, decay: 2.6, seed: rnd(1e6) | 0, rough: 130, size: 1.25 * v, branches: 5 });
+      for (const d of [-1, 1]) fx.add({ k: 'bolt', x, x2: x + d * rnd(90, 260), y2: -rnd(0.35, 0.8) * fx.height, c, decay: 3.4, seed: rnd(1e6) | 0, rough: 90, size: 0.55 * v, branches: 1 });
       fx.sparks(x, c, 22, 420 * v);
       if (fx.clock - fx.lastFlash > 0.5) { fx.flash = 0.6 * Math.min(1, fx.power); fx.lastFlash = fx.clock; } // gentle sky glow, never a strobe
     },
@@ -652,7 +765,7 @@ const STYLES = {
       const y = -fx.height * rnd(0.5, 0.95), time = 0.38;
       fx.sparks(x, c, 14, 260 * v);
       fx.add({ k: 'rocket', x, y: 0, vy: y / time, decay: 1 / time, c, end: p => {
-        const count = Math.round(62 * v * Math.min(1.2, fx.power)), willow = rnd() < 0.3, c2 = rnd() < 0.5 ? WHITE : fx.style[rnd() < 0.5 ? 'R' : 'L'];
+        const count = Math.round(84 * v * Math.min(1.2, fx.power)), willow = rnd() < 0.3, c2 = rnd() < 0.5 ? WHITE : fx.style[rnd() < 0.5 ? 'R' : 'L'];
         fx.add({ k: 'flash', x: p.x, y: p.y, r: 95, c, decay: 3.4 });
         for (let i = 0; i < count; i++) {
           const a = i / count * Math.PI * 2, inner = i % 3 === 0, s = (inner ? 170 : 350) * rnd(0.88, 1.08) * v;

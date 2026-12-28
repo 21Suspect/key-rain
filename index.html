@@ -4,7 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Key Rain</title>
-<link rel="stylesheet" href="style.css">
+<script>
+// On a phone this same address is the remote control and the camera for lining up. "?computer" shows the full version anyway.
+if (!/[?&]computer/.test(location.search) && (/iPhone|iPod|Android.*Mobile/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && Math.min(screen.width, screen.height) < 600))) {
+  const ready = new Promise(r => addEventListener('DOMContentLoaded', r)), page = fetch('phone.html?v=15').then(r => r.text());
+  document.write('<plaintext hidden>'); // the rest of this page stays unread
+  ready.then(() => page).then(text => { document.open(); document.write(text); document.close(); });
+}
+</script>
+<link rel="stylesheet" href="style.css?v=15">
 </head>
 <body>
 <header>
@@ -29,21 +37,35 @@
         <svg class="i-pause" viewBox="0 0 24 24"><path d="M6.5 5H10v14H6.5zM14 5h3.5v14H14z"/></svg></button>
       <div id="track">
         <div id="trackTop"><b id="title"></b><span id="now" aria-live="polite"></span><span id="score"></span></div>
-        <div id="bar"><i id="loopMark" hidden></i><input id="seek" type="range" min="0" max="1000" value="0" aria-label="Position in the song"></div>
+        <div id="bar"><i id="loopMark" hidden></i><canvas id="heat" width="600" height="4" aria-hidden="true"></canvas><input id="seek" type="range" min="0" max="1000" value="0" aria-label="Position in the song"></div>
       </div>
       <span id="time">0:00</span>
+      <button id="full" class="round" aria-label="Full screen" title="Full screen (F)">
+        <svg viewBox="0 0 24 24"><path d="M4 4h6v2H6v4H4zM14 4h6v6h-2V6h-4zM4 14h2v4h4v2H4zM18 14h2v6h-6v-2h4z"/></svg></button>
       <button id="loop" title="Practise one part over and over: click where it starts, then where it ends">Repeat a part</button>
+    </section>
+    <section id="learn" aria-label="How it went" hidden>
+      <b id="learnText" aria-live="polite"></b>
+      <span id="hardList"></span>
+      <button id="drill" class="primary" title="Plays only the parts that went wrong, slowly at first and faster as they get clean"></button>
     </section>
   </main>
 
   <aside id="panel" aria-label="Practice">
     <section>
+      <h2 hidden>What to do</h2>
+      <select id="mode" data-segments>
+        <option value="song" selected>Play a song</option>
+        <option value="free" data-hint="No song. The light follows how hard you play, your chords and the pedal.">Free play</option>
+      </select>
+    </section>
+    <section class="songOnly">
       <h2><label for="song">Song</label></h2>
       <select id="song"></select>
       <label class="link" tabindex="0" role="button" id="fileBtn">Open a MIDI file…<input id="file" type="file" accept=".mid,.midi" hidden></label>
     </section>
 
-    <section>
+    <section class="songOnly">
       <h2>I practise</h2>
       <select id="hands" data-segments>
         <option value="L" data-hint="The right hand plays itself.">Left</option>
@@ -57,15 +79,38 @@
     </section>
 
     <section>
+      <h2>Recording</h2>
+      <div class="two"><button id="record"></button><button id="replay" hidden>Play it back</button></div>
+      <small id="recNote" aria-live="polite"></small>
+      <div id="ownTake" hidden>
+        <label class="field">Name of this recording<input id="takeName" type="text" maxlength="60"></label>
+        <button id="takeDelete" class="wide">Delete this recording</button>
+      </div>
+    </section>
+
+    <section>
       <h2>Sound</h2>
-      <select id="out" data-segments>
-        <option value="off" data-hint="You hear only the piano itself or its headphones.">Piano only</option>
-        <option value="mac">Mac</option>
-        <option value="beamer" data-hint="Wireless, so it lags a little behind your fingers.">Beamer</option>
-      </select>
+      <label class="field">Play through
+        <select id="out"></select></label>
       <small id="outNote"></small>
-      <label class="slider" id="volumeRow">Volume <output id="volumeOut"></output>
-        <input id="volume" type="range" min="5" max="100" step="5" value="70"></label>
+      <div id="soundRows">
+        <label class="slider">Volume <output id="volumeOut"></output>
+          <input id="volume" type="range" min="5" max="100" step="5" value="70"></label>
+        <label class="field">Piano
+          <select id="piano"></select></label>
+        <details id="tuning">
+          <summary>Tune this piano</summary>
+          <label class="slider">Pitch <output id="pitchOut"></output>
+            <input id="pitch" type="range" min="430" max="450" step="0.5"></label>
+          <label class="slider">Brightness <output id="brightOut"></output>
+            <input id="bright" type="range" min="-10" max="10" step="1"></label>
+          <label class="slider">Room <output id="roomOut"></output>
+            <input id="room" type="range" min="0" max="60" step="2"></label>
+          <label class="slider">Touch <output id="touchOut"></output>
+            <input id="touch" type="range" min="-5" max="5" step="1"></label>
+          <button id="tuneReset" class="wide">Back to standard</button>
+        </details>
+      </div>
     </section>
 
     <section>
@@ -82,7 +127,7 @@
       <label class="switch">Turn picture upside down<input id="flip" type="checkbox" checked></label>
       <label class="switch">White test screen<input id="white" type="checkbox"></label>
       <label class="slider">Delay correction <output id="lagOut"></output>
-        <input id="lag" type="range" min="0" max="1500" step="25" value="150">
+        <input id="lag" type="range" min="0" max="1500" step="25" value="50">
         <small>Raise this if the picture runs behind the sound.</small></label>
     </section>
     <section>
@@ -100,12 +145,38 @@
       <h3>Effects</h3>
       <label class="slider">Strength <output id="powerOut"></output>
         <input id="power" type="range" min="20" max="150" step="5" value="100"></label>
-      <label class="switch">New look every 20 seconds<input id="shuffle" type="checkbox"></label>
+    </section>
+    <section>
+      <h3>Note edges</h3>
+      <label class="field">Edge
+        <select id="edgeKind">
+          <option value="look">Matches the look</option>
+          <option value="line">Fine line</option>
+          <option value="glow">Glow</option>
+          <option value="neon">Neon</option>
+          <option value="dark">Dark outline</option>
+          <option value="none">None</option>
+        </select></label>
+      <label class="field">Colour
+        <select id="edgeColor">
+          <option value="look">Matches the look</option>
+          <option value="note">Colour of the note</option>
+          <option value="white">White</option>
+          <option value="own">My own colour</option>
+        </select></label>
+      <label class="field" id="edgeOwnRow" hidden>My colour <input id="edgeOwn" type="color" value="#ffffff"></label>
+      <label class="slider">Thickness <output id="edgeWidthOut"></output>
+        <input id="edgeWidth" type="range" min="0" max="250" step="10" value="100"></label>
+      <label class="slider">Glow <output id="edgeGlowOut"></output>
+        <input id="edgeGlow" type="range" min="0" max="250" step="10" value="100"></label>
+      <label class="slider">Shadow behind the notes <output id="edgeShadeOut"></output>
+        <input id="edgeShade" type="range" min="0" max="150" step="10" value="100"></label>
+      <button id="edgeReset" type="button">Reset the edges</button>
     </section>
     <section>
       <h3>Keyboard shortcuts</h3>
       <dl>
-        <dt>Space</dt><dd>Play or pause</dd><dt>R</dt><dd>Back to the start</dd><dt>S</dt><dd>Next look</dd>
+        <dt>Space</dt><dd>Play or pause</dd><dt>R</dt><dd>Back to the start</dd><dt>F</dt><dd>Full screen on or off</dd><dt>S</dt><dd>Next look</dd>
         <dt>C</dt><dd>Line up with the keys</dd><dt>W</dt><dd>White test screen</dd>
       </dl>
     </section>
@@ -117,24 +188,52 @@
 
   <aside id="help" aria-label="Line up with the keys" hidden>
     <div class="head"><h2>Line up with the keys</h2><button id="calDone" class="primary">Done</button></div>
+    <section id="phonePart">
+      <button id="phoneStart" class="primary wide">Line up with your phone</button>
+      <div id="phoneBox" hidden>
+        <canvas id="phoneQr" role="img" aria-label="QR code that opens the camera page"></canvas>
+        <p id="phoneText" aria-live="polite"></p>
+        <button id="phoneCancel" class="wide">Cancel</button>
+      </div>
+      <small id="phoneHint" aria-live="polite"></small>
+      <div id="phoneOctaves" hidden>
+        <button id="phoneLower">Octave lower</button><button id="phoneHigher">Octave higher</button>
+        <button id="phoneRight" class="wide">It is already right</button>
+      </div>
+      <button id="phoneUndo" class="wide" hidden>Undo the camera line-up</button>
+    </section>
+    <div id="byHand">
+    <h3>Or by hand</h3>
     <ol>
       <li><b>Which keys are in the light?</b>
         <div class="range"><select id="lo" aria-label="Lowest key"></select> to <select id="hi" aria-label="Highest key"></select></div>
         <button id="pickRange" class="wide">Pick them on the piano</button>
         <small id="pickHint"></small></li>
-      <li><b>Drag corners 1–4</b> onto the outer corners of those two keys. Drag inside the keyboard to move everything.</li>
+      <li><b>Drag corners 1–4</b> onto the outer corners of those two keys. They may go past the dashed border, for keys the light only just reaches. Drag inside the keyboard to move everything.</li>
       <li><b>Drag 5 and 6</b> to set how high up the notes start.</li>
       <li><b>Fine-tune</b> with the arrow keys, Shift for bigger steps. If one area is still off, press that piano key, then ← or →.</li>
     </ol>
     <button id="resetCal" class="wide">Back to saved setup</button>
+    </div>
   </aside>
 </div>
 
-<script src="songs.js"></script>
-<script src="classical.js"></script>
-<script src="my-songs.js"></script> <!-- optional private songs, not in the repository -->
-<script src="styles.js"></script>
-<script src="looks.js"></script>
-<script src="app.js"></script>
+<script src="songs.js?v=15"></script>
+<script src="classical.js?v=15"></script>
+<script src="my-songs.js?v=15"></script> <!-- optional private songs, not in the repository -->
+<script src="sim.js?v=15"></script>
+<script src="styles.js?v=15"></script>
+<script src="looks.js?v=15"></script>
+<script src="looks2.js?v=15"></script>
+<script src="looks3d.js?v=15"></script>
+<script src="edges.js?v=15"></script>
+<script src="random.js?v=15"></script>
+<script src="awake.js?v=15"></script>
+<script src="link-key.js?v=15"></script> <!-- optional, not in the repository -->
+<script src="detect.js?v=15"></script>
+<script src="qr.js?v=15"></script>
+<script src="learn.js?v=15"></script>
+<script src="remote.js?v=15"></script>
+<script src="app.js?v=15"></script>
 </body>
 </html>

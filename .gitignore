@@ -9,3 +9,6 @@ Key Rain Sound
 
 .DS_Store
 .claude/
+
+# secret that connects this computer and the phone
+link-key.js

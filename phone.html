@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0e1013">
+<meta name="robots" content="noindex">
+<title>Key Rain</title>
+<link rel="stylesheet" href="phone.css?v=15">
+</head>
+<body>
+<main id="remote">
+  <header><h1>Key Rain</h1><span id="link" class="off">Connecting…</span></header>
+  <p id="notice" hidden aria-live="polite"></p>
+
+  <section id="playing">
+    <button id="songBtn" aria-label="Choose a song"><b id="song">–</b><i>Change</i></button>
+    <p id="status" aria-live="polite"></p>
+    <input id="seek" type="range" min="0" max="1000" value="0" aria-label="Position in the song">
+    <div class="times"><span id="time">0:00</span><span id="end">0:00</span></div>
+    <div class="buttons">
+      <button id="restart" aria-label="Back to the start"><svg viewBox="0 0 24 24"><path d="M6 5h2.5v14H6zM19 5v14L9.5 12z"/></svg></button>
+      <button id="play" aria-label="Play"><svg class="i-play" viewBox="0 0 24 24"><path d="M8 4.5v15L20 12z"/></svg><svg class="i-pause" viewBox="0 0 24 24"><path d="M6.5 5H10v14H6.5zM14 5h3.5v14H14z"/></svg></button>
+      <button id="back" aria-label="10 seconds back">−10 s</button>
+    </div>
+  </section>
+
+  <section class="song">
+    <div class="row"><h2>Speed</h2><div class="stepper"><button id="slower" aria-label="Slower">−</button><output id="speed">100 %</output><button id="faster" aria-label="Faster">+</button></div></div>
+    <div class="segments" id="hands" role="radiogroup" aria-label="I practise"><button data-v="L">Left</button><button data-v="both">Both</button><button data-v="R">Right</button><button data-v="none">Listen</button></div>
+    <button id="drill" class="accent" hidden>Practise the hard parts</button>
+    <div class="two"><button id="last">Repeat last 10 s</button><button id="loop">Repeat a part</button></div>
+  </section>
+
+  <section>
+    <div class="two"><button id="free">Free play</button><button id="record">Record</button></div>
+    <button id="replay" hidden>Play my recording</button>
+  </section>
+
+  <section>
+    <h2>Look</h2>
+    <div id="looks"></div>
+    <label class="row">Effects <input id="power" type="range" min="20" max="150" step="5" aria-label="Strength of the effects"></label>
+    <label class="row" id="volumeRow">Volume <input id="volume" type="range" min="5" max="100" step="5"></label>
+  </section>
+
+  <section>
+    <button id="lineUp">Line up the beamer with the camera</button>
+    <a href="?computer">Open the computer version</a>
+  </section>
+</main>
+
+<div id="songs" hidden role="dialog" aria-label="Songs">
+  <div class="search"><input id="find" type="search" placeholder="Search songs" autocomplete="off"><button id="songsClose">Close</button></div>
+  <div id="songList"></div>
+</div>
+
+<div id="camera">
+  <video id="video" playsinline muted hidden></video>
+  <canvas id="lines"></canvas>
+  <button id="leave">Close</button>
+  <div id="card" class="full">
+    <h1 id="title">Line up the beamer</h1>
+    <p id="text" aria-live="polite"></p>
+    <div id="bar" hidden><i></i></div>
+    <p id="error" hidden></p>
+    <button id="go" hidden>Start the camera</button>
+    <label class="file second" id="photo" hidden>Take a photo instead<input type="file" accept="image/*" capture="environment"></label>
+  </div>
+</div>
+<script src="link-key.js?v=15"></script>
+<script src="detect.js?v=15"></script>
+<script src="phone.js?v=15"></script>
+<script src="camera.js?v=15"></script>
+</body>
+</html>

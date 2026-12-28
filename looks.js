@@ -249,7 +249,7 @@ Object.assign(STYLES, {
       fx.add({ k: 'ring', x, r: 80 * v, c, decay: 2.2 });
     },
     sustain(x, c, e, dt) { if (rnd() < dt * 9) fx.add({ k: 'petal', x: x + rnd(-10, 10), y: -4, vx: rnd(-40, 40), vy: rnd(-190, -110), drag: 0.4, decay: 0.45, size: rnd(4, 7), rot: rnd(6), vr: rnd(-3, 3), c }); },
-    over(ctx) {
+    under(ctx) {
       ctx.globalCompositeOperation = 'source-over';
       const H = fx.height, tree = fx.tree || cached('tree', 1000, 300, g => { // flowering branches from both upper corners
         const r = seeded(77); g.lineCap = 'round';
@@ -286,15 +286,15 @@ Object.assign(STYLES, {
     name: 'Snowfall', R: [125, 215, 255], L: [255, 95, 95],
     note(ctx, q, s) {
       solid(ctx, q, 6, [0, css(mixc(q.c, [0, 10, 50], 0.5))], [1, css(q.c)]); ctx.save(); ctx.clip(); ctx.strokeStyle = 'rgba(255,255,255,0.7)'; ctx.lineWidth = 1.4;
-      for (let y = q.bottom - 17, i = 0; y > q.y + 10 && i < 12; y -= 34, i++) flakeShape(ctx, q.mid, y, q.w * 0.40, s * 0.6 + i);
+      for (let y = q.bottom - 17, i = 0; y > q.y + 10 && i < 12; y -= 34, i++) flakeShape(ctx, q.mid, y, q.w * 0.40, s * 0.2 + i);
       ctx.restore(); ctx.fillStyle = '#fff'; ctx.beginPath(); // a cap of snow on top
       ctx.moveTo(q.x - 2, q.y + 7); for (let i = 0; i <= 3; i++) ctx.arc(q.x + q.w * (i / 3), q.y + 4, q.w * 0.2, Math.PI, 0); ctx.closePath(); ctx.fill();
     },
     hit(x, c, v) {
-      for (let i = 0; i < 24 * v * fx.power; i++) fx.add({ k: 'glow', x: x + rnd(-12, 12), y: -3, vx: rnd(-170, 170), vy: rnd(-300, -60) * v, g: 330, drag: 0.9, decay: rnd(0.6, 1.1), size: rnd(4, 11), c: mixc(c, WHITE, 0.7) });
-      for (let i = 0; i < 9 * fx.power; i++) fx.add({ k: 'flake', x: x + rnd(-10, 10), y: -6, vx: rnd(-110, 110), vy: rnd(-330, -130) * v, drag: 1.1, g: 60, decay: rnd(0.4, 0.7), size: rnd(8, 17), rot: rnd(6), vr: rnd(-2, 2), c });
+      for (let i = 0; i < 7 * v * fx.power; i++) fx.add({ k: 'glow', x: x + rnd(-12, 12), y: -3, vx: rnd(-80, 80), vy: rnd(-150, -35) * v, g: 90, drag: 0.9, decay: rnd(0.5, 0.9), size: rnd(3, 8), a: 0.6, c: mixc(c, WHITE, 0.45) });
+      for (let i = 0; i < 4 * fx.power; i++) fx.add({ k: 'flake', x: x + rnd(-10, 10), y: -6, vx: rnd(-55, 55), vy: rnd(-150, -60) * v, drag: 0.9, g: 24, decay: rnd(0.25, 0.42), size: rnd(8, 17), rot: rnd(6), vr: rnd(-0.7, 0.7), c });
     },
-    sustain(x, c, e, dt) { if (rnd() < dt * 7) fx.add({ k: 'flake', x: x + rnd(-10, 10), y: -6, vx: rnd(-25, 25), vy: rnd(-170, -100), decay: 0.6, size: rnd(6, 11), rot: rnd(6), vr: rnd(-2, 2), c }); },
+    sustain(x, c, e, dt) { if (rnd() < dt * 2) fx.add({ k: 'flake', x: x + rnd(-10, 10), y: -6, vx: rnd(-14, 14), vy: rnd(-80, -45), decay: 0.32, size: rnd(6, 11), rot: rnd(6), vr: rnd(-0.7, 0.7), c }); },
   },
 
   disco: {
