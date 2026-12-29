@@ -2,6 +2,10 @@
 
 Falling notes, projected onto a real piano. A projector above the keyboard lights up the keys you have to press, and the notes fall towards them. Key Rain listens to the piano over MIDI and waits until you play the right keys.
 
+[![Demo: glowing notes fall onto the keys of a piano in different looks](demo.webp)](https://www.youtube.com/watch?v=9ctQOYHWY8o)
+
+**[▶ Watch the full video on YouTube (3:14)](https://www.youtube.com/watch?v=9ctQOYHWY8o):** how it works, how to hang the projector and how to line it up with your phone. The room is a 3D animation, the notes and looks are the real app.
+
 - **124 songs**, from easy tunes to Chopin, Beethoven and ragtime, plus your own MIDI files
 - **Practise one hand** while the other plays by itself, slow a song down, or repeat a part
 - **33 animated looks**, sorted from calm (Zen Garden, Sky Lanterns) to extreme (Wormhole, Supernova). All backgrounds move: 3D scenes, water and ink with real physics
