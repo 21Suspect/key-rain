@@ -10,5 +10,8 @@ Key Rain Sound
 .DS_Store
 .claude/
 
+# this computer's own position and web space
+my-setup.js
+
 # secret that connects this computer and the phone
 link-key.js

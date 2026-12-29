@@ -7,12 +7,12 @@
 <script>
 // On a phone this same address is the remote control and the camera for lining up. "?computer" shows the full version anyway.
 if (!/[?&]computer/.test(location.search) && (/iPhone|iPod|Android.*Mobile/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && Math.min(screen.width, screen.height) < 600))) {
-  const ready = new Promise(r => addEventListener('DOMContentLoaded', r)), page = fetch('phone.html?v=15').then(r => r.text());
+  const ready = new Promise(r => addEventListener('DOMContentLoaded', r)), page = fetch('phone.html?v=16').then(r => r.text());
   document.write('<plaintext hidden>'); // the rest of this page stays unread
   ready.then(() => page).then(text => { document.open(); document.write(text); document.close(); });
 }
 </script>
-<link rel="stylesheet" href="style.css?v=15">
+<link rel="stylesheet" href="style.css?v=16">
 </head>
 <body>
 <header>
@@ -124,7 +124,7 @@ if (!/[?&]computer/.test(location.search) && (/iPhone|iPod|Android.*Mobile/i.tes
     <section>
       <h3>Beamer</h3>
       <button id="calibrate" class="wide">Line up with the keys…</button>
-      <label class="switch">Turn picture upside down<input id="flip" type="checkbox" checked></label>
+      <label class="switch">Turn picture upside down<input id="flip" type="checkbox"></label>
       <label class="switch">White test screen<input id="white" type="checkbox"></label>
       <label class="slider">Delay correction <output id="lagOut"></output>
         <input id="lag" type="range" min="0" max="1500" step="25" value="50">
@@ -218,22 +218,23 @@ if (!/[?&]computer/.test(location.search) && (/iPhone|iPod|Android.*Mobile/i.tes
   </aside>
 </div>
 
-<script src="songs.js?v=15"></script>
-<script src="classical.js?v=15"></script>
-<script src="my-songs.js?v=15"></script> <!-- optional private songs, not in the repository -->
-<script src="sim.js?v=15"></script>
-<script src="styles.js?v=15"></script>
-<script src="looks.js?v=15"></script>
-<script src="looks2.js?v=15"></script>
-<script src="looks3d.js?v=15"></script>
-<script src="edges.js?v=15"></script>
-<script src="random.js?v=15"></script>
-<script src="awake.js?v=15"></script>
-<script src="link-key.js?v=15"></script> <!-- optional, not in the repository -->
-<script src="detect.js?v=15"></script>
-<script src="qr.js?v=15"></script>
-<script src="learn.js?v=15"></script>
-<script src="remote.js?v=15"></script>
-<script src="app.js?v=15"></script>
+<script src="songs.js?v=16"></script>
+<script src="classical.js?v=16"></script>
+<script src="my-songs.js?v=16"></script> <!-- optional private songs, not in the repository -->
+<script src="sim.js?v=16"></script>
+<script src="styles.js?v=16"></script>
+<script src="looks.js?v=16"></script>
+<script src="looks2.js?v=16"></script>
+<script src="looks3d.js?v=16"></script>
+<script src="edges.js?v=16"></script>
+<script src="random.js?v=16"></script>
+<script src="awake.js?v=16"></script>
+<script src="my-setup.js?v=16"></script> <!-- optional: your own position and web space, not in the repository -->
+<script src="link-key.js?v=16"></script> <!-- optional, not in the repository -->
+<script src="detect.js?v=16"></script>
+<script src="qr.js?v=16"></script>
+<script src="learn.js?v=16"></script>
+<script src="remote.js?v=16"></script>
+<script src="app.js?v=16"></script>
 </body>
 </html>

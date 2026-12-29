@@ -2,7 +2,7 @@
 // The camera part of the phone page: finds the keys and tells Key Rain where they are.
 const video = $('video'), lines = $('lines');
 let aspect = 1080 / 1920, id = 0, busy = false, looking = false, good = [], macSaid = null, sentAt = 0, turn = 0;
-const worker = new Worker('worker.js?v=15');
+const worker = new Worker('worker.js?v=16');
 
 const show = (title, text, { full = false, go = null, bar = null, error = '' } = {}) => {
   $('title').textContent = title; $('text').textContent = text; $('card').classList.toggle('full', full);

@@ -13,11 +13,11 @@ Falling notes, projected onto a real piano. A projector above the keyboard light
 - **Learn mode:** shows which parts went wrong and drills them, slowly at first and faster as they get clean
 - **Record and replay** what you play, and practise it like any other song
 - **Free play:** no song, the light follows your touch, your chords and the pedal
-- **Phone as remote control:** open the same address on the phone
+- **Phone as remote control** (needs a web space of your own, see below)
 - **Lines up with your keyboard**: drag the corners of the picture onto the keys, even if the projector covers only part of them
 - **Sound** from the piano itself, or through any speaker or headphones of the Mac, with six piano sounds you can tune (pitch, brightness, room, touch)
 - **Full screen** with F
-- **Line up with your phone:** its camera finds the keys and moves the picture onto them (the two devices talk through `link.php` on fabianvinke.com; only the position is sent, never a picture)
+- **Line up with your phone:** its camera finds the keys and moves the picture onto them (needs a web space of your own, see below)
 
 ## What you need
 
@@ -34,7 +34,26 @@ Falling notes, projected onto a real piano. A projector above the keyboard light
 3. Allow MIDI when Chrome asks.
 4. Click **Open on beamer**, then line the picture up with your keys in **Settings**.
 
-The default position fits the author's own setup (a Roland Fantom, keys G1 to A6), so you will need to line it up once.
+The picture starts with all 88 keys. Choose which keys are in the light and drag the corners onto them once; Chrome remembers the position.
+
+## Your own setup
+
+Key Rain runs on your computer and contacts no server. Two things are optional and go into a file called `my-setup.js` next to `index.html`. Git ignores it.
+
+```js
+const MY_SETUP = {
+  flip: true,                            // start with the picture turned upside down
+  link: 'https://example.com/key-rain/', // your web space, for the phone
+};
+```
+
+**Phone:** the remote control and the camera line-up need an https web space with PHP, because phones only allow the camera there.
+
+1. Upload this folder to your web space and put its address into `link`.
+2. For the remote control, make a file `link-key.js` with `const LINK_KEY = '…';`, using 32 random characters from 0-9 and a-f (`openssl rand -hex 16`). Put the same file on both sides, and protect the web folder with a password, because whoever has the key can use the remote. The camera line-up also works without it, through the QR code.
+3. Open the address on the phone.
+
+The two sides then exchange short notes through your own `link.php`: the position of the keys, what is playing, and what you tap. Camera pictures never leave the phone.
 
 ## Your own songs
 

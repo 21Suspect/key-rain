@@ -17,15 +17,16 @@ for (let n = 21, w = 0; n <= 108; n++) {
 }
 
 // ---------- calibration (stored as fractions of the projection window) ----------
-// Default: lined up on the real Fantom with the beamer in place (27.12.2026), lit keys G1 to A6.
+// Everyone starts with all 88 keys across the picture. A private my-setup.js can hold a position of your own (see the README).
+const SETUP = typeof MY_SETUP === 'object' ? MY_SETUP : {};
 function defaultCal() {
-  return {
-    c: [[0.0135, 0.7072], [0.9603, 0.6342], [0.9718, 0.8708], [0.0218, 0.9423]], // key corners: back-left, back-right, front-right, front-left
-    top: [[0.03, 0.0605], [0.9454, 0.0605]],                                     // where notes appear
-    nudge: {},                                                                   // MIDI note -> horizontal correction in white keys
-    lo: 31, hi: 93,                                                              // first and last white key the light reaches
-    moved: true,                                                                 // handles have been placed by hand
-  };
+  return structuredClone(SETUP.cal ?? {
+    c: [[0.03, 0.72], [0.97, 0.72], [0.97, 0.95], [0.03, 0.95]], // key corners: back-left, back-right, front-right, front-left
+    top: [[0.03, 0.06], [0.97, 0.06]],                           // where notes appear
+    nudge: {},                                                   // MIDI note -> horizontal correction in white keys
+    lo: 21, hi: 108,                                             // first and last white key the light reaches
+    moved: false,                                                // handles have been placed by hand
+  });
 }
 let cal = defaultCal();
 try { cal = Object.assign(cal, JSON.parse(localStorage.getItem('keyrain.cal') || '{}')); } catch { /* keep defaults */ }
@@ -622,8 +623,10 @@ function showSettings(on) {
 
 // ---------- lining up with the phone's camera ----------
 // The beamer shows dots, the phone (the same address, opened on a phone) finds them and the keys, and sends where the keys are.
-const SITE = 'https://fabianvinke.com/piano/';
-const ONLINE = location.href.startsWith(SITE) ? new URL('.', location.href).href : SITE; // the copy on this computer uses the same go-between
+// They talk through link.php on a web space of your own: the one this page is on, or the one named in my-setup.js.
+// Without either there is no phone part, and Key Rain contacts nobody.
+const LOCAL = location.protocol !== 'https:' || /^(localhost|127\.|\[::1\])/.test(location.hostname);
+const ONLINE = LOCAL ? SETUP.link ?? '' : new URL('.', location.href).href;
 const ROOM = typeof LINK_KEY === 'string' ? LINK_KEY : [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
 const phone = { step: null, turn: 0, session: 0, level: 1, seen: 0, found: null, key: 0, octave: 0, before: null };
 let dotPicture = null;
@@ -650,7 +653,7 @@ async function phoneStart() {
   const mine = ++phone.turn, url = ONLINE + (typeof LINK_KEY === 'string' ? '' : `?r=${ROOM}`), code = qrCode(url), n = code.length + 8, c = $('phoneQr'), g = c.getContext('2d');
   c.width = c.height = n * 8; g.fillStyle = '#fff'; g.fillRect(0, 0, n * 8, n * 8); g.fillStyle = '#000';
   code.forEach((row, y) => row.forEach((v, x) => { if (v) g.fillRect((x + 4) * 8, (y + 4) * 8, 8, 8); }));
-  phoneUi(phone.remote ? 'Point your phone at the keys.' : 'Open fabianvinke.com/piano on your phone, or scan this, and point the phone at the keys.');
+  phoneUi(phone.remote ? 'Point your phone at the keys.' : `Open ${new URL(ONLINE).host + new URL(ONLINE).pathname.replace(/\/$/, '')} on your phone, or scan this, and point the phone at the keys.`);
   let told = 0;
   while (mine === phone.turn && phone.step) {
     const start = Date.now();
@@ -664,7 +667,7 @@ async function phoneStart() {
         if (note.quad) phoneFound(note);
         else if (phone.step === 'look') { if (number(note.level, 0.2, 1)) phone.level = note.level; phoneUi(note.level < 1 ? 'Your phone is looking. The beamer light is turned down, because the camera saw too much glare.' : 'Your phone is looking at the keys…'); await phoneSay({ step: 'look' }); told = Date.now(); }
       }
-    } catch { if (mine === phone.turn && phone.step === 'look') $('phoneText').textContent = 'No connection to fabianvinke.com. Trying again…'; told = 0; }
+    } catch { if (mine === phone.turn && phone.step === 'look') $('phoneText').textContent = `No connection to ${new URL(ONLINE).host}. Trying again…`; told = 0; }
     await new Promise(r => setTimeout(r, Math.max(60, (phone.seen ? 220 : 600) - (Date.now() - start))));
   }
 }
@@ -720,6 +723,8 @@ function phoneDone() {
   if (phone.remote) { phone.remote = false; if (state.calibrating) toggleCalibration(); }
 }
 $('phoneStart').onclick = phoneStart;
+if (!ONLINE) { $('phoneStart').hidden = true; $('phoneHint').textContent = 'Lining up with a phone needs a web space of your own. The README explains how.'; $('byHand').querySelector('h3').textContent = 'By hand'; }
+if (!SETUP.cal) $('resetCal').textContent = 'Back to the start position';
 $('phoneCancel').onclick = () => phoneStop();
 $('phoneLower').onclick = () => phoneOctave(phone.octave - 1);
 $('phoneHigher').onclick = () => phoneOctave(phone.octave + 1);
@@ -1018,6 +1023,7 @@ for (const p in PIANOS) $('piano').add(new Option(p, p));
 outputMenu();
 const lastSong = localStorage.getItem('keyrain.song');
 $('song').value = SONGS[lastSong] ? lastSong : 'Ode to Joy (Beethoven)';
+if (SETUP.flip !== undefined) $('flip').checked = SETUP.flip;
 for (const id of ['speed', 'fall', 'lag', 'hands', 'names', 'wait', 'flip', 'power', 'edgeKind', 'edgeColor', 'edgeOwn', 'edgeWidth', 'edgeGlow', 'edgeShade', 'volume', 'out', 'piano']) {
   const el = $(id), prop = el.type === 'checkbox' ? 'checked' : 'value';
   const stored = localStorage.getItem('keyrain.' + id);
@@ -1107,7 +1113,7 @@ function lookButton(id, name) {
   const b = document.createElement('button');
   b.dataset.id = id;
   if (id === 'random') b.title = 'Changes by itself: in a song where the melody or rhythm changes, otherwise after a while';
-  b.style.backgroundImage = `url(looks/${id}.webp?v=15)`; // a real frame of the look
+  b.style.backgroundImage = `url(looks/${id}.webp?v=16)`; // a real frame of the look
   b.append(Object.assign(document.createElement('span'), { textContent: name }));
   b.onclick = e => { fx.set(id); if (e.detail) b.blur(); };
   $('styles').append(b);

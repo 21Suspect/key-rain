@@ -24,7 +24,7 @@ const remote = {
     };
   },
   tick(now) {
-    if (this.busy || now < this.next) return;
+    if (!ONLINE || this.busy || now < this.next) return;
     this.busy = true;
     this.talk(now).catch(() => { this.next = performance.now() + 4000; }).finally(() => { this.busy = false; });
   },
@@ -67,4 +67,4 @@ const remote = {
     this.sent = '';
   },
 };
-addEventListener('pagehide', () => { if (!remote.quiet) navigator.sendBeacon(remote.url('screen'), JSON.stringify({ id: remote.id, gone: true })); });
+addEventListener('pagehide', () => { if (ONLINE && !remote.quiet) navigator.sendBeacon(remote.url('screen'), JSON.stringify({ id: remote.id, gone: true })); });
