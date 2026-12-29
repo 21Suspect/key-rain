@@ -19,8 +19,6 @@ Falling notes, projected onto a real piano. A projector above the keyboard light
 - **Full screen** with F
 - **Line up with your phone:** its camera finds the keys and moves the picture onto them (the two devices talk through `link.php` on fabianvinke.com; only the position is sent, never a picture)
 
-![Black Hole look](looks/blackhole.webp) ![Neon City look](looks/neoncity.webp) ![Aurora look](looks/aurora.webp)
-
 ## What you need
 
 - A Mac with Google Chrome
