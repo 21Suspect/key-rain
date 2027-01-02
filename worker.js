@@ -1,5 +1,5 @@
 'use strict';
-importScripts('detect.js?v=16');
+importScripts('detect.js?v=17');
 onmessage = ({ data: { img, aspect, id } }) => {
   let r;
   try { r = Detect.locate(img, aspect); } catch (e) { r = { fail: 'error', message: String(e) }; }

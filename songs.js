@@ -286,7 +286,7 @@ function parseMidi(buffer) {
   if (division & 0x8000) throw new Error('SMPTE-timed MIDI files are not supported.');
   p = 8 + headerLen;
 
-  const raw = [], tempos = [{ tick: 0, us: 500000 }];
+  const raw = [], tempos = [{ tick: 0, us: 500000 }], meters = [];
   for (let tr = 0; tr < nTracks && p + 8 <= b.length; tr++) {
     const id = tag(), len = u32(), end = p + len;
     if (id !== 'MTrk') { p = end; tr--; continue; }
@@ -298,6 +298,7 @@ function parseMidi(buffer) {
       if (status === 0xff) {
         const type = b[p++], l = vlq();
         if (type === 0x51) tempos.push({ tick, us: (b[p] << 16) | (b[p + 1] << 8) | b[p + 2] });
+        if (type === 0x58) meters.push({ tick, n: b[p], of: 1 << b[p + 1] });
         p += l;
       } else if (status === 0xf0 || status === 0xf7) {
         const l = vlq();
@@ -341,5 +342,16 @@ function parseMidi(buffer) {
     handOf = x => (means.get(x.tr) >= mid ? 'R' : 'L');
   }
   const first = Math.min(...raw.map(x => seconds(x.a)));
-  return raw.map(x => ({ n: x.n, t: seconds(x.a) - first, d: seconds(x.z) - seconds(x.a), h: handOf(x) }));
+  const notes = raw.map(x => ({ n: x.n, t: seconds(x.a) - first, d: seconds(x.z) - seconds(x.a), h: handOf(x) }));
+
+  // Beats, for the metronome: quarters, or groups of three eighths in 6/8 and the like.
+  const end = Math.max(...raw.map(x => x.z)), begin = Math.min(...raw.map(x => x.a));
+  meters.sort((x, y) => x.tick - y.tick);
+  if (!meters.length || meters[0].tick > 0) meters.unshift({ tick: 0, n: 4, of: 4 });
+  notes.beats = [];
+  meters.forEach((m, k) => {
+    const unit = division * 4 / m.of * (m.of >= 8 && m.n % 3 === 0 && m.n > 3 ? 3 : 1), of = Math.max(1, Math.round(m.n * division * 4 / m.of / unit)), to = Math.min(end, meters[k + 1]?.tick ?? end);
+    for (let i = 0, tick = m.tick; tick < to - 1; tick += unit, i++) if (tick > begin - unit * of) notes.beats.push({ t: seconds(tick) - first, i: i % of, of });
+  });
+  return notes;
 }

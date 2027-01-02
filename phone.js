@@ -67,7 +67,7 @@ function drawList() {
   let level = 0; $('looks').replaceChildren();
   for (const [id, name, wild] of list.looks) {
     if (Math.floor(wild) !== level) { level = Math.floor(wild); $('looks').append(Object.assign(document.createElement('h3'), { textContent: ['', 'Calm', 'Lively', 'Flashy', 'Extreme'][level] })); }
-    const b = document.createElement('button'); b.dataset.id = id; b.style.backgroundImage = `url("looks/${encodeURIComponent(id)}.webp?v=16")`; b.append(Object.assign(document.createElement('span'), { textContent: name })); b.onclick = () => change('look', id); $('looks').append(b);
+    const b = document.createElement('button'); b.dataset.id = id; b.style.backgroundImage = `url("looks/${encodeURIComponent(id)}.webp?v=17")`; b.append(Object.assign(document.createElement('span'), { textContent: name })); b.onclick = () => change('look', id); $('looks').append(b);
   }
   songs(); draw(); $('looks').querySelector('.on')?.scrollIntoView({ inline: 'center', block: 'nearest' });
 }

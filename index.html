@@ -7,12 +7,12 @@
 <script>
 // On a phone this same address is the remote control and the camera for lining up. "?computer" shows the full version anyway.
 if (!/[?&]computer/.test(location.search) && (/iPhone|iPod|Android.*Mobile/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && Math.min(screen.width, screen.height) < 600))) {
-  const ready = new Promise(r => addEventListener('DOMContentLoaded', r)), page = fetch('phone.html?v=16').then(r => r.text());
+  const ready = new Promise(r => addEventListener('DOMContentLoaded', r)), page = fetch('phone.html?v=17').then(r => r.text());
   document.write('<plaintext hidden>'); // the rest of this page stays unread
   ready.then(() => page).then(text => { document.open(); document.write(text); document.close(); });
 }
 </script>
-<link rel="stylesheet" href="style.css?v=16">
+<link rel="stylesheet" href="style.css?v=17">
 </head>
 <body>
 <header>
@@ -46,6 +46,12 @@ if (!/[?&]computer/.test(location.search) && (/iPhone|iPod|Android.*Mobile/i.tes
     </section>
     <section id="learn" aria-label="How it went" hidden>
       <b id="learnText" aria-live="polite"></b>
+      <span id="scoreParts" hidden>
+        <span title="Right keys, minus missed notes and wrong keys"></span>
+        <span title="How close each note was to its moment: full marks up to 0.05 s, none from 0.3 s on"></span>
+        <span title="Your time for the song against the written time. Playing at a lower speed or making the song wait costs points."></span>
+      </span>
+      <small id="scoreAdvice"></small>
       <span id="hardList"></span>
       <button id="drill" class="primary" title="Plays only the parts that went wrong, slowly at first and faster as they get clean"></button>
     </section>
@@ -79,9 +85,44 @@ if (!/[?&]computer/.test(location.search) && (/iPhone|iPod|Android.*Mobile/i.tes
     </section>
 
     <section>
+      <h2>Metronome</h2>
+      <label class="switch">Click on the beat<input id="metro" type="checkbox"></label>
+      <div id="metroRows" hidden>
+        <small id="metroNote"></small>
+        <div id="metroFree">
+          <label class="slider">Beats per minute <output id="metroBpmOut"></output>
+            <input id="metroBpm" type="range" min="40" max="208" step="1" value="90"></label>
+          <label class="field">Beats in a bar
+            <select id="metroBar"><option>2</option><option>3</option><option selected>4</option><option>6</option></select></label>
+        </div>
+        <label class="slider">Volume <output id="metroVolumeOut"></output>
+          <input id="metroVolume" type="range" min="5" max="100" step="5" value="60"></label>
+        <label class="field">Click
+          <select id="metroDiv">
+            <option value="bar">Once per bar</option>
+            <option value="1" selected>On every beat</option>
+            <option value="2">Twice per beat</option>
+            <option value="3">Three times per beat</option>
+            <option value="4">Four times per beat</option>
+          </select></label>
+        <label class="field">Sound
+          <select id="metroSound"><option value="wood">Wood block</option><option value="click">Click</option><option value="beep">Beep</option></select></label>
+        <label class="switch">Stress the first beat<input id="metroAccent" type="checkbox" checked></label>
+        <div id="metroSong">
+          <label class="field">Count in before the song
+            <select id="metroCount"><option value="0">Off</option><option value="1" selected>One bar</option><option value="2">Two bars</option></select></label>
+          <label class="switch">Show the beats as lines<input id="metroLines" type="checkbox" checked></label>
+          <button id="metroMove" class="wide" title="For this song, if the stressed click falls on the wrong beat">Move the stress one beat on</button>
+        </div>
+        <small>The click comes from the Mac’s own sound output.</small>
+      </div>
+    </section>
+
+    <section>
       <h2>Recording</h2>
       <div class="two"><button id="record"></button><button id="replay" hidden>Play it back</button></div>
       <small id="recNote" aria-live="polite"></small>
+      <small>When you play a recording back, the connected piano plays it too.</small>
       <div id="ownTake" hidden>
         <label class="field">Name of this recording<input id="takeName" type="text" maxlength="60"></label>
         <button id="takeDelete" class="wide">Delete this recording</button>
@@ -177,7 +218,7 @@ if (!/[?&]computer/.test(location.search) && (/iPhone|iPod|Android.*Mobile/i.tes
       <h3>Keyboard shortcuts</h3>
       <dl>
         <dt>Space</dt><dd>Play or pause</dd><dt>R</dt><dd>Back to the start</dd><dt>F</dt><dd>Full screen on or off</dd><dt>S</dt><dd>Next look</dd>
-        <dt>C</dt><dd>Line up with the keys</dd><dt>W</dt><dd>White test screen</dd>
+        <dt>C</dt><dd>Line up with the keys</dd><dt>W</dt><dd>White test screen</dd><dt>M</dt><dd>Metronome</dd>
       </dl>
     </section>
     <section>
@@ -218,23 +259,26 @@ if (!/[?&]computer/.test(location.search) && (/iPhone|iPod|Android.*Mobile/i.tes
   </aside>
 </div>
 
-<script src="songs.js?v=16"></script>
-<script src="classical.js?v=16"></script>
-<script src="my-songs.js?v=16"></script> <!-- optional private songs, not in the repository -->
-<script src="sim.js?v=16"></script>
-<script src="styles.js?v=16"></script>
-<script src="looks.js?v=16"></script>
-<script src="looks2.js?v=16"></script>
-<script src="looks3d.js?v=16"></script>
-<script src="edges.js?v=16"></script>
-<script src="random.js?v=16"></script>
-<script src="awake.js?v=16"></script>
-<script src="my-setup.js?v=16"></script> <!-- optional: your own position and web space, not in the repository -->
-<script src="link-key.js?v=16"></script> <!-- optional, not in the repository -->
-<script src="detect.js?v=16"></script>
-<script src="qr.js?v=16"></script>
-<script src="learn.js?v=16"></script>
-<script src="remote.js?v=16"></script>
-<script src="app.js?v=16"></script>
+<script src="songs.js?v=17"></script>
+<script src="classical.js?v=17"></script>
+<script src="beats.js?v=17"></script>
+<script src="my-songs.js?v=17"></script> <!-- optional private songs, not in the repository -->
+<script src="sim.js?v=17"></script>
+<script src="styles.js?v=17"></script>
+<script src="looks.js?v=17"></script>
+<script src="looks2.js?v=17"></script>
+<script src="looks3d.js?v=17"></script>
+<script src="edges.js?v=17"></script>
+<script src="random.js?v=17"></script>
+<script src="awake.js?v=17"></script>
+<script src="my-setup.js?v=17"></script> <!-- optional: your own position and web space, not in the repository -->
+<script src="link-key.js?v=17"></script> <!-- optional, not in the repository -->
+<script src="detect.js?v=17"></script>
+<script src="qr.js?v=17"></script>
+<script src="score.js?v=17"></script>
+<script src="metronome.js?v=17"></script>
+<script src="learn.js?v=17"></script>
+<script src="remote.js?v=17"></script>
+<script src="app.js?v=17"></script>
 </body>
 </html>

@@ -11,7 +11,9 @@ Falling notes, projected onto a real piano. A projector above the keyboard light
 - **33 animated looks**, sorted from calm (Zen Garden, Sky Lanterns) to extreme (Wormhole, Supernova). All backgrounds move: 3D scenes, water and ink with real physics
 - **Random** look: melts from one look into the next where the melody or rhythm of the song changes, and by itself in free play
 - **Learn mode:** shows which parts went wrong and drills them, slowly at first and faster as they get clean
-- **Record and replay** what you play, and practise it like any other song
+- **Score** for right notes, timing and tempo. 100 % means every note, on time, at full speed
+- **Metronome** that follows the beat of each song, with count-in, several sounds and beat lines in the picture
+- **Record and replay** what you play, and practise it like any other song. A connected piano plays along
 - **Free play:** no song, the light follows your touch, your chords and the pedal
 - **Phone as remote control** (needs a web space of your own, see below)
 - **Lines up with your keyboard**: drag the corners of the picture onto the keys, even if the projector covers only part of them
@@ -65,6 +67,8 @@ Click **Open a MIDI file…** under the song menu. `index.html` also loads an op
 |---|---|
 | `app.js` | Song playback, MIDI, calibration, controls |
 | `learn.js` | Learn mode, recording, free play |
+| `score.js` | Score for notes, timing and tempo |
+| `metronome.js`, `beats.js` | Metronome, and where the beats of each song are |
 | `remote.js`, `phone.html`, `phone.js`, `camera.js`, `worker.js` | The phone: remote control and camera line-up |
 | `styles.js`, `looks.js`, `looks2.js`, `looks3d.js` | The animated looks |
 | `edges.js` | The edge around the notes, one for every look |

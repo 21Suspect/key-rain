@@ -4,10 +4,11 @@ const learn = {
   results: new Map(), // chord number -> { cost, bad } of the last time it was played
   drill: null, text: '', first: -1, version: 0,
 
-  fresh() { this.results.clear(); this.version++; if (!this.drill) this.text = ''; },
+  fresh() { this.results.clear(); score.fresh(); this.version++; if (!this.drill) this.text = ''; this.ended = null; },
   // ---- called while playing
   waited(g, dt, i) { if (i !== this.first) g.late = (g.late || 0) + dt; }, // the first chord after a jump may take its time
   passed(i, full) {
+    score.passed(i);
     const g = state.groups[i], wrong = g.wrong || 0, late = Math.min(3, g.late || 0);
     this.results.set(i, { bad: wrong > 0 || late > 0.45 || !full, wrong, cost: Math.min(4, wrong) + (late > 0.45 ? late : 0) + (full ? 0 : 1.5) });
     g.wrong = g.late = 0; this.version++;
@@ -65,15 +66,16 @@ const learn = {
     this.drill = null; $('speed').value = d.target; labels();
     state.loopA = state.loopB = null; updateLoopUi(); if (!done) this.text = '';
   },
-  say(text) { this.text = text; this.version++; fx.banner(text); },
+  say(text) { this.text = text; this.ended = null; this.version++; fx.banner(text); },
 
   // the song was played to its end
   finished() {
     const n = this.results.size; if (opt.auto === 'all' || n < Math.max(4, state.groups.length * 0.9)) return;
-    const share = Math.round(this.share() * 100), id = `${state.title}|${opt.hands}`; let best = {};
-    try { best = JSON.parse(localStorage.getItem('keyrain.best')) || {}; } catch { /* none yet */ }
-    const old = best[id] ?? 0; if (share > old) { best[id] = share; localStorage.setItem('keyrain.best', JSON.stringify(best)); }
-    this.say(`${share} % clean${share > old && old ? ', a new best!' : old > share ? ` (best ${old} %)` : ''}`);
+    const s = score.sum(true), total = score.percent(s.total), id = `${state.title}|${opt.hands}`; let best = {};
+    try { best = JSON.parse(localStorage.getItem('keyrain.scores')) || {}; } catch { /* none yet */ }
+    const old = best[id] ?? 0; if (total > old) { best[id] = total; localStorage.setItem('keyrain.scores', JSON.stringify(best)); }
+    this.ended = s; this.text = `Score ${total} %${total > old && old ? ', a new best!' : old > total ? ` (best ${old} %)` : ''}`; this.version++;
+    fx.banner(`${total} %  ·  ${score.parts(s).map(p => p.join(' ')).join('  ')}`, 9);
   },
 
   // ---- on the page
@@ -83,7 +85,11 @@ const learn = {
     const can = opt.auto !== 'all' && !state.free, parts = can && !this.drill && this.results.size > 3 ? this.parts() : [];
     this.hard = parts;
     $('learn').hidden = !can || (!this.drill && this.results.size < 4 && !this.text);
-    $('learnText').textContent = this.text || (this.results.size ? `${Math.round(this.share() * 100)} % clean so far` : '');
+    const s = this.ended ?? score.sum();
+    $('learnText').textContent = this.text || (this.results.size ? `Score so far ${score.percent(s.total)} %` : '');
+    $('scoreParts').hidden = !!this.drill || !score.marks.size;
+    score.parts(s).forEach(([name, v], i) => { const el = $('scoreParts').children[i]; el.textContent = `${name} ${v} %`; el.style.setProperty('--v', v + '%'); });
+    $('scoreAdvice').textContent = this.ended ? score.advice(s) : '';
     $('drill').hidden = !this.drill && !parts.length; $('drill').textContent = this.drill ? 'Stop the drill' : 'Practise the hard parts';
     const time = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
     $('hardList').replaceChildren(...parts.map(p => { const b = document.createElement('button'); let slips = 0; for (let i = p.i0; i <= p.i1; i++) slips += this.results.get(i)?.bad ? 1 : 0; b.textContent = `${time(p.a)}–${time(p.b)} · ${slips} ${slips === 1 ? 'slip' : 'slips'}`; b.onclick = () => { this.start([p]); b.blur(); }; return b; }));

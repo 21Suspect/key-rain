@@ -139,3 +139,12 @@ dd { margin: 0; }
 #phoneOctaves { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 #phoneOctaves .wide { grid-column: 1 / -1; }
 #byHand { border-top: 1px solid var(--line); padding-top: 16px; }
+
+#metroRows { display: grid; gap: 10px; margin-top: 10px; }
+#metroFree, #metroSong { display: grid; gap: 10px; }
+#metroRows[hidden], #metroFree[hidden], #metroSong[hidden] { display: none; }
+#scoreParts { display: flex; gap: 6px; }
+#scoreParts[hidden] { display: none; }
+#scoreParts span { padding: 4px 9px; border-radius: 7px; font-size: 12px; white-space: nowrap; background: linear-gradient(90deg, #2b5f6b var(--v, 0%), #2a303a var(--v, 0%)); cursor: help; }
+#scoreAdvice { flex-basis: 100%; order: 9; }
+#scoreAdvice:empty { display: none; }

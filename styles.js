@@ -256,7 +256,7 @@ const fx = {
     this.add({ k: 'shock', x: mid, r: 620 * v, c, decay: 0.95 });
     for (let i = 0; i < 40 * v * this.power; i++) this.add({ k: 'glow', x: rnd(0, 1000), y: -rnd(2, 30), vy: rnd(-260, -60) * v, vx: rnd(-20, 20), drag: 0.5, decay: rnd(0.35, 0.7), size: rnd(4, 12), c: mixc(c, WHITE, rnd(0.4)) });
   },
-  banner(text) { this.banners = { text, at: this.clock }; },
+  banner(text, seconds = 3.2) { this.banners = { text, at: this.clock, seconds }; },
   // a run of hits across the whole keyboard: every 25 right notes, and at the end of a song
   finale(seconds = 2.2) {
     if (this.id === 'original') return;
@@ -491,7 +491,7 @@ shade(id, w, h, b, mask) {
   },
   // name of a look, or how the practice goes, for a moment
   drawBanner(ctx, map, W) {
-    const own = this.banners && this.clock - this.banners.at < 3.2, age = this.clock - (own ? this.banners.at : this.titleAt), long = own ? 3.2 : 2; if (age >= long) return;
+    const own = this.banners && this.clock - this.banners.at < this.banners.seconds, age = this.clock - (own ? this.banners.at : this.titleAt), long = own ? this.banners.seconds : 2; if (age >= long) return;
     const text = own ? this.banners.text : this.style.name.toUpperCase(), [x, y] = map((KEYS[cal.lo].x0 + KEYS[cal.hi].x1) / 2, -RUN * 0.55), d = map.frame.dir, size = W / (own ? 30 : 24);
     ctx.save(); ctx.translate(x, y); ctx.rotate(Math.atan2(d[1], d[0])); ctx.globalAlpha = Math.max(0, Math.min(1, age * 5, (long - age) * 2)); ctx.textAlign = 'center'; ctx.font = `800 ${size}px system-ui`; ctx.lineJoin = 'round'; ctx.lineWidth = size / 5; ctx.strokeStyle = 'rgba(0,0,0,0.7)'; ctx.strokeText(text, 0, 0, W * 0.8); ctx.fillStyle = '#fff'; ctx.fillText(text, 0, 0, W * 0.8); ctx.restore();
   },

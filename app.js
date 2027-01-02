@@ -146,7 +146,8 @@ function load(notes, title) {
   state.loopA = state.loopB = null;
   updateLoopUi();
   buildGroups();
-  seek(-opt.fall * opt.speed);
+  metro.load(notes, title);
+  seek(metro.lead());
 }
 
 function seek(t) {
@@ -155,18 +156,23 @@ function seek(t) {
   state.waiting = false;
   state.gi = state.groups.findIndex(g => g.t >= t - 1e-6);
   if (state.gi < 0) state.gi = state.groups.length;
-  state.groups.forEach(g => { g.hit.clear(); g.done = false; g.wrong = g.late = 0; });
+  state.groups.forEach(g => { g.hit.clear(); g.done = false; g.wrong = g.late = 0; score.forget(g); });
   learn.first = state.gi;
   state.pedalIdx = state.pedal.findIndex(p => p[0] >= t);
   if (state.pedalIdx < 0) state.pedalIdx = state.pedal.length;
   state.autoIdx = state.notes.findIndex(n => n.t >= t);
   if (state.autoIdx < 0) state.autoIdx = state.notes.length;
   if (t <= 0 && !learn.drill) { state.hits = state.wrong = 0; learn.fresh(); }
+  metro.reset();
 }
 
 function setPlaying(on) {
-  if (on && state.t >= state.end) seek(-opt.fall * opt.speed);
+  if (on) metro.wake();
+  if (on && state.t >= state.end) seek(metro.lead());
+  // switched on before the first note: start early enough for the count-in
+  else if (on && !state.playing && metro.on && metro.start !== null && state.t < 0 && state.loopA === null && !learn.drill && metro.lead() < state.t) seek(metro.lead());
   state.playing = on;
+  metro.reset();
   if (!on) silence();
   $('play').classList.toggle('playing', on);
   $('play').setAttribute('aria-label', on ? 'Pause' : 'Play');
@@ -181,11 +187,11 @@ function step(dt) {
       const g = state.groups[state.gi];
       // a chord counts only when all its keys are down together: forget keys let go before that
       if (!g.done && !g.rolled) for (const n of g.hit) if (!state.held.has(n)) g.hit.delete(n);
-      if (g.hit.size < g.pitches.size) { t = g.t; state.waiting = true; learn.waited(g, dt, state.gi); break; }
+      if (g.hit.size < g.pitches.size) { t = g.t; state.waiting = true; g.held = (g.held || 0) + dt - (t - state.t > 0 ? (g.t - state.t) / opt.speed : 0); learn.waited(g, dt, state.gi); break; }
       learn.passed(state.gi++, true);
     }
   } else {
-    while (state.gi < state.groups.length && state.groups[state.gi].t < t - 0.3) { const g = state.groups[state.gi]; learn.passed(state.gi++, g.hit.size >= g.pitches.size); }
+    while (state.gi < state.groups.length && state.groups[state.gi].t < t - 0.3 * opt.speed) { const g = state.groups[state.gi]; learn.passed(state.gi++, g.hit.size >= g.pitches.size); }
   }
   state.t = t;
 
@@ -195,9 +201,9 @@ function step(dt) {
     const note = state.notes[state.autoIdx];
     if (autoPlayed(note)) sound(note);
   }
-  if (opt.auto === 'all') for (; state.pedalIdx < state.pedal.length && state.pedal[state.pedalIdx][0] <= t; state.pedalIdx++) { const v = state.pedal[state.pedalIdx][1]; state.pedalOn = v > 0; send([0xb0, 64, v]); }
+  if (opt.auto === 'all') for (; state.pedalIdx < state.pedal.length && state.pedal[state.pedalIdx][0] <= t; state.pedalIdx++) { const v = state.pedal[state.pedalIdx][1]; state.pedalOn = v > 0; state.pedalTo = [...new Set([...(v ? [] : state.pedalTo ?? []), ...receivers()])]; send([0xb0, 64, v], state.pedalTo); }
   for (const on of state.autoOn) {
-    if (t >= on.off) { send([0x80, on.n, 0]); state.autoOn.delete(on); }
+    if (t >= on.off) { send([0x80, on.n, 0], on.to); state.autoOn.delete(on); }
   }
 
   if (state.loopB !== null && t >= state.loopB) { if (!learn.looped()) seek((state.loopA ?? 0) - 1); }
@@ -219,7 +225,13 @@ let tunings = {};
 try { tunings = JSON.parse(localStorage.getItem('keyrain.tunings')) || {}; } catch { /* standard */ }
 const tuningOf = p => ({ ...TUNE, ...PIANOS[p], ...tunings[p] });
 let speaker = null, speakerState = null, devices = [];
-const send = bytes => ($('out').value !== 'off' && speaker ? speaker : midiOut)?.send(bytes);
+// A recording always goes back into the piano too, whatever the sound is set to.
+const receivers = () => { const main = $('out').value !== 'off' && speaker ? speaker : midiOut; return [...new Set([main, takes.list[state.title] ? midiOut : null])].filter(Boolean); };
+function send(bytes, to = receivers()) {
+  // next to a wireless speaker the piano waits for as long as that one lags, so both sound together
+  const late = to.includes(speaker) ? (speakerState?.delay ?? 0) * 20 : 0;
+  for (const p of to) p === midiOut && late >= 60 ? p.send(bytes, performance.now() + late) : p.send(bytes);
+}
 const outputNumber = out => OUTPUTS[out] ?? devices.find(d => 'dev:' + d.name === out)?.slot;
 function setPiano() {
   if (!speaker) return;
@@ -278,13 +290,14 @@ function fromSpeaker({ data: [s, n, v] }) {
 function sound(note) {
   const v = note.v ?? 80;
   fx.hit(note.n, note.h, v, null);
-  send([0x90, note.n, v]);
-  state.autoOn.add({ n: note.n, off: note.t + note.d * 0.95 });
+  const to = receivers(); // let go of the key where it was pressed, even if the song or the sound changes meanwhile
+  send([0x90, note.n, v], to);
+  state.autoOn.add({ n: note.n, to, off: note.t + note.d * 0.95 });
 }
 function silence() {
-  for (const on of state.autoOn) send([0x80, on.n, 0]);
+  for (const on of state.autoOn) send([0x80, on.n, 0], on.to);
   state.autoOn.clear();
-  if (state.pedalOn) { state.pedalOn = false; send([0xb0, 64, 0]); }
+  if (state.pedalOn) { state.pedalOn = false; send([0xb0, 64, 0], state.pedalTo); }
 }
 
 function noteOn(n, vel = 90) {
@@ -301,14 +314,16 @@ function noteOn(n, vel = 90) {
     const g = state.groups[state.gi];
     if (g && g.t - state.t <= 0.35 && g.pitches.has(n)) {
       if (!g.done && !g.rolled) for (const k of g.hit) if (!state.held.has(k)) g.hit.delete(k);
+      if (!g.hit.has(n)) score.press(g, n);
       g.hit.add(n);
       g.done = g.done || g.hit.size === g.pitches.size; // complete: letting go is fine from here on
       ok = true;
     } else ok = false;
   } else if (state.playing && opt.auto !== 'all') {
     // the player hears the song as the picture shows it, so judge against the displayed time
-    const g = state.groups.find(x => Math.abs(x.t - state.t) < 0.3 && x.pitches.has(n) && !x.hit.has(n));
-    if (g) g.hit.add(n);
+    const now = state.t + score.since() * opt.speed, far = x => Math.abs(x.t - now);
+    const g = state.groups.filter(x => far(x) < 0.3 * opt.speed && x.pitches.has(n) && !x.hit.has(n)).sort((a, b) => far(a) - far(b))[0];
+    if (g) { score.press(g, n); g.hit.add(n); }
     ok = !!g;
   }
   // pressing along with a note that plays itself is not a mistake
@@ -317,7 +332,7 @@ function noteOn(n, vel = 90) {
   if (ok === true) { state.hits++; }
   const written = ok && state.notes.find(x => x.n === n && Math.abs(x.t - state.t) < 0.4);
   fx.hit(n, written ? written.h : fx.hand(n), vel, ok);
-  if (ok === false) { state.wrong++; const g = state.groups[state.gi]; if (g) g.wrong = (g.wrong || 0) + 1; }
+  if (ok === false) { state.wrong++; const g = state.groups[state.gi]; if (g) g.wrong = (g.wrong || 0) + 1; else score.stray(); }
 }
 const noteOff = n => { state.held.delete(n); takes.off(n); if (state.free) free.off(n); };
 const pedal = v => { free.pedal = v >= 32; takes.pedal(v); };
@@ -413,6 +428,7 @@ function draw(ctx, W, H, now) {
   path(ctx, [map(0, 0), map(52, 0)]);
   ctx.strokeStyle = 'rgba(255,255,255,0.55)';
   ctx.stroke();
+  metro.draw(ctx, map, W, T, speed);
 
   for (const note of visible) {
     if (!lit(note.n)) continue;
@@ -580,6 +596,7 @@ function onKey(e) {
   else if (e.key === 's' || e.key === 'S') fx.next(e.shiftKey ? -1 : 1);
   else if (e.key === 'Escape') { if (state.calibrating) toggleCalibration(); else showSettings(false); }
   else if (e.key === ' ') { if (!state.free) setPlaying(!state.playing); }
+  else if (e.key === 'm' || e.key === 'M') { if (!e.repeat) $('metro').click(); }
   else if (e.key === 'r' || e.key === 'R') $('restart').click();
   else if (arrows && state.calibrating) {
     const k = e.shiftKey ? 8 : 1;
@@ -838,6 +855,7 @@ function startLoop() {
     const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000);
     last = now;
     step(dt);
+    metro.tick();
     fx.update(dt);
     fx.pace(dt);
     render(now);
@@ -882,6 +900,7 @@ function drawLive() {
 }
 
 const preview = $('preview');
+let metroShown = 0;
 const put = (id, text) => { if ($(id).textContent !== text) $(id).textContent = text; };
 const picture = document.createElement('canvas');
 function render(now, beamerOnly = false) {
@@ -928,11 +947,12 @@ function render(now, beamerOnly = false) {
   put('time', `${clock(Math.min(t, state.end))} / ${clock(state.end)}`);
   if (document.activeElement !== $('seek')) $('seek').value = Math.round(t / (state.end || 1) * 1000);
   put('title', state.free ? 'Free play' : state.title);
-  const score = typeof CLASSICAL === 'object' && CLASSICAL[state.title];
-  $('title').title = score ? `Score: ${score.by}, Mutopia Project, ${score.licence}` : '';
+  const source = typeof CLASSICAL === 'object' && CLASSICAL[state.title];
+  $('title').title = source ? `Sheet music: ${source.by}, Mutopia Project, ${source.licence}` : '';
   const due = state.waiting && state.groups[state.gi];
   put('now', due ? 'Press ' + [...due.pitches].sort((a, b) => a - b).map(keyName).join(' + ') : '');
   put('score', state.hits + state.wrong ? `${state.hits} right · ${state.wrong} wrong` : '');
+  if (now - metroShown > 500) { metroShown = now; metro.ui(); }
   beamerUi();
 }
 
@@ -950,6 +970,8 @@ function labels() {
   $('fallOut').textContent = $('fall').value + ' s';
   $('lagOut').textContent = $('lag').value + ' ms';
   $('volumeOut').textContent = $('volume').value + ' %';
+  $('metroVolumeOut').textContent = $('metroVolume').value + ' %';
+  $('metroBpmOut').textContent = $('metroBpm').value;
   $('powerOut').textContent = $('power').value + ' %';
   for (const id of ['edgeWidth', 'edgeGlow', 'edgeShade']) $(id + 'Out').textContent = $(id).value + ' %';
   $('edgeOwnRow').hidden = $('edgeColor').value !== 'own';
@@ -1024,16 +1046,19 @@ outputMenu();
 const lastSong = localStorage.getItem('keyrain.song');
 $('song').value = SONGS[lastSong] ? lastSong : 'Ode to Joy (Beethoven)';
 if (SETUP.flip !== undefined) $('flip').checked = SETUP.flip;
-for (const id of ['speed', 'fall', 'lag', 'hands', 'names', 'wait', 'flip', 'power', 'edgeKind', 'edgeColor', 'edgeOwn', 'edgeWidth', 'edgeGlow', 'edgeShade', 'volume', 'out', 'piano']) {
+for (const id of ['speed', 'fall', 'lag', 'hands', 'names', 'wait', 'flip', 'power', 'edgeKind', 'edgeColor', 'edgeOwn', 'edgeWidth', 'edgeGlow', 'edgeShade', 'volume', 'out', 'piano', 'metro', 'metroVolume', 'metroSound', 'metroDiv', 'metroAccent', 'metroCount', 'metroLines', 'metroBpm', 'metroBar']) {
   const el = $(id), prop = el.type === 'checkbox' ? 'checked' : 'value';
   const stored = localStorage.getItem('keyrain.' + id);
   if (stored !== null) el[prop] = prop === 'checked' ? stored === 'true' : stored;
   el.addEventListener('input', () => {
-    if (id === 'out') for (const on of state.autoOn) for (const p of [midiOut, speaker]) p?.send([0x80, on.n, 0]);
+    if (id === 'out') silence();
     localStorage.setItem('keyrain.' + id, el[prop]);
     labels();
     if (id === 'out' || id === 'volume') setSpeaker();
     if (id === 'piano') setPiano();
+    if (id === 'metro') metro.wake();
+    if (['metro', 'metroDiv', 'metroCount'].includes(id)) metro.setup();
+    else if (id === 'speed' || id.startsWith('metro')) { metro.reset(); metro.ui(); }
     if (id === 'hands') takes.before = null;
     if (id === 'speed' && learn.drill) { learn.drill.speed = +el.value; learn.drill.target = Math.max(learn.drill.target, +el.value); }
     if (['hands', 'wait'].includes(id)) { buildGroups(); seek(state.t); }
@@ -1052,6 +1077,7 @@ function tune(change) { // every piano keeps its own tuning
 }
 for (const k in TUNE) $(k).oninput = () => tune({ [k]: +$(k).value });
 $('tuneReset').onclick = () => tune(null);
+$('metroMove').onclick = () => metro.move();
 $('song').onchange = () => choose($('song').value);
 $('mode').addEventListener('input', () => setFree($('mode').value === 'free'));
 $('drill').onclick = () => { if (learn.drill) { learn.stop(); setPlaying(false); } else learn.start(); };
@@ -1076,7 +1102,7 @@ $('play').onclick = () => { if (state.calibrating) toggleCalibration(); setPlayi
 $('full').onclick = () => toggleFull(window);
 let still = 0;
 $('stage').addEventListener('pointermove', () => { $('stage').classList.remove('idle'); clearTimeout(still); still = setTimeout(() => $('stage').classList.add('idle'), 2000); });
-$('restart').onclick = () => { learn.stop(); seek(-opt.fall * opt.speed); };
+$('restart').onclick = () => { learn.stop(); seek(metro.lead()); };
 $('seek').oninput = () => { learn.stop(); seek($('seek').value / 1000 * state.end); };
 $('seek').onchange = () => $('seek').blur();
 $('loop').onclick = () => {
@@ -1113,7 +1139,7 @@ function lookButton(id, name) {
   const b = document.createElement('button');
   b.dataset.id = id;
   if (id === 'random') b.title = 'Changes by itself: in a song where the melody or rhythm changes, otherwise after a while';
-  b.style.backgroundImage = `url(looks/${id}.webp?v=16)`; // a real frame of the look
+  b.style.backgroundImage = `url(looks/${id}.webp?v=17)`; // a real frame of the look
   b.append(Object.assign(document.createElement('span'), { textContent: name }));
   b.onclick = e => { fx.set(id); if (e.detail) b.blur(); };
   $('styles').append(b);
@@ -1131,4 +1157,4 @@ load(SONGS[$('song').value](), $('song').value);
 initMidi();
 startLoop();
 
-window.keyRain = { state, noteOn, noteOff, pedal, learn, takes, free, fx, remote }; // handy for testing without a piano
+window.keyRain = { state, noteOn, noteOff, pedal, learn, takes, free, fx, remote, score, metro }; // handy for testing without a piano
